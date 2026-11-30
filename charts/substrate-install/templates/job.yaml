@@ -80,7 +80,8 @@ spec:
             - {name: work, mountPath: /work}
             - {name: patches, mountPath: {{ $patchDir }}, readOnly: true}
             - {name: pg-build, mountPath: /work/manifests/ate-install/pg-build, readOnly: true}
-        # Step 4: patch the egress gateway (the gRPC environment, and the private CA if set). ate-setup reads atenet-egress.yaml on its own,
+{{- if include "substrate-install.egressPatchNames" . | fromJsonArray }}
+        # Step 4: patch the egress gateway (a private CA, gRPC logs). ate-setup reads atenet-egress.yaml on its own,
         # outside the base kustomization, so step 2 cannot reach it. Build the manifest with the patch and
         # write it back over itself. kustomize drops comments, and ate-setup needs the marker comment of the
         # credential flags, so the marker is a list item during the build. The step fails if the marker does
@@ -107,6 +108,7 @@ spec:
             - {name: tmp, mountPath: /tmp}
             - {name: patches, mountPath: {{ $patchDir }}, readOnly: true}
             - {name: egress-build, mountPath: /work/manifests/ate-install/egress-build, readOnly: true}
+{{- end }}
       containers:
         - name: deploy
           image: {{ $image }}
@@ -130,11 +132,13 @@ spec:
             - {name: config, mountPath: /config, readOnly: true}
             - {name: tmp, mountPath: /tmp}
       volumes:
+        {{- if include "substrate-install.egressPatchNames" . | fromJsonArray }}
         - name: egress-build
           configMap:
             name: {{ include "substrate-install.fullname" . }}-{{ include "substrate-install.hash" . }}
             items:
               - {key: egress-build, path: kustomization.yaml}
+        {{- end }}
         - name: pg-build
           configMap:
             name: {{ include "substrate-install.fullname" . }}-{{ include "substrate-install.hash" . }}

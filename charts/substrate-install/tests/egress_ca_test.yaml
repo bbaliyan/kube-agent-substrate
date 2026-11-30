@@ -6,21 +6,20 @@ templates:
 values:
   - ../ci/aws-values.yaml
 tests:
-  - it: renders no CA patch and no Bundle by default
+  - it: renders no patch, no Bundle and no build step by default
     asserts:
       - notExists:
           path: data["patch-26-egress-trusted-ca"]
         template: templates/configmap.yaml
-      - notMatchRegex:
+      - notExists:
           path: data["egress-build"]
-          pattern: '26-egress-trusted-ca'
         template: templates/configmap.yaml
       - hasDocuments:
           count: 0
         template: templates/egress-ca-bundle.yaml
-      - notMatchRegex:
-          path: spec.template.spec.initContainers[3].command[2]
-          pattern: 'ca-certificates'
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 3
         template: templates/job.yaml
 
   - it: treats a value of only whitespace as no CA

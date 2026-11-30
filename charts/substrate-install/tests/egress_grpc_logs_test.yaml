@@ -1,0 +1,66 @@
+suite: substrate-install egress gRPC logs
+templates:
+  - templates/configmap.yaml
+  - templates/job.yaml
+values:
+  - ../ci/aws-values.yaml
+tests:
+  - it: renders no patch and no build step by default
+    asserts:
+      - notExists:
+          path: data["patch-27-egress-grpc-logs"]
+        template: templates/configmap.yaml
+      - notExists:
+          path: data["egress-build"]
+        template: templates/configmap.yaml
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 3
+        template: templates/job.yaml
+
+  - it: adds the log variable to the ext-proc container, and guards the container
+    set:
+      egress.grpcInfoLogs: true
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["patch-27-egress-grpc-logs"]
+          pattern: 'op: test\s+path: /spec/template/spec/containers/1/name\s+value: ext-proc'
+      - matchRegex:
+          path: data["patch-27-egress-grpc-logs"]
+          pattern: 'op: add\s+path: /spec/template/spec/containers/1/env/-\s+value:\s+name: GRPC_GO_LOG_SEVERITY_LEVEL\s+value: info'
+
+  - it: builds the egress manifest without a CA, outside the base kustomization
+    set:
+      egress.grpcInfoLogs: true
+    asserts:
+      - matchRegex:
+          path: data["egress-build"]
+          pattern: 'egress-input.yaml[\s\S]*patches/27-egress-grpc-logs'
+        template: templates/configmap.yaml
+      - notMatchRegex:
+          path: data["egress-build"]
+          pattern: '26-egress-trusted-ca'
+        template: templates/configmap.yaml
+      - notContains:
+          path: spec.template.spec.initContainers[1].command
+          content: ../patches/27-egress-grpc-logs
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.initContainers[3].name
+          value: patch-egress
+        template: templates/job.yaml
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[3].command[2]
+          pattern: 'ca-certificates'
+        template: templates/job.yaml
+
+  - it: builds both egress patches when both values are set
+    set:
+      egress.grpcInfoLogs: true
+      egress.trustedCaPem: "-----BEGIN CERTIFICATE-----TESTPEM"
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["egress-build"]
+          pattern: 'patches/26-egress-trusted-ca[\s\S]*patches/27-egress-grpc-logs'

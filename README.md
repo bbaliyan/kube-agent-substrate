@@ -101,7 +101,7 @@ The `substrate-install` chart runs one Job that installs the release in `substra
 | `postgres.*` | upstream numbers | Size of the bundled Postgres (see [Postgres sizing](#postgres-sizing)). |
 | `selinux.*` | off | SELinux type of the `atelet` pods (see [SELinux](#selinux)). |
 | `egress.trustedCaPem` | `""` | A private CA for the egress gateway (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)). |
-| `egress.grpcInfoLogs` | `false` | Logs the gRPC connections of the egress gateway (see [gRPC on the egress gateway](#grpc-on-the-egress-gateway)). |
+| `egress.grpcInfoLogs` | `false` | Logs the gRPC connections of the egress gateway (see [gRPC logs of the egress gateway](#grpc-logs-of-the-egress-gateway)). |
 | `createNamespace` | `true` | Renders the namespace `ate-system` with the `privileged` Pod Security level. Set it to `false` if you create the namespace yourself. |
 | `rbac.clusterRole` | `cluster-admin` | The role of the Job. The install creates cluster roles, and an account can only grant what it holds. |
 | `backoffLimit` | `2` | Retries of the Job |
@@ -119,7 +119,7 @@ The chart sets some parts of the document, and a value cannot change them. These
 1. The `seed` init container copies the release checkout from the image to a writable volume.
 2. The `patch` init container adds each patch to the kustomization of that copy.
 3. The `patch-postgres` init container writes the Postgres sizing over the Postgres manifest.
-4. The `patch-egress` init container writes the egress patches over the egress gateway manifest.
+4. If `egress.trustedCaPem` or `egress.grpcInfoLogs` is set, the `patch-egress` init container patches the egress gateway manifest.
 5. The `deploy` container runs `ate-setup deploy` on the patched copy.
 
 The Job and its ConfigMap carry a hash of the Job inputs in their names. A change to one of these inputs creates a new Job: the image, the patches, the config, the environment and the resources. The node selector, the tolerations, the service account, `backoffLimit` and `activeDeadlineSeconds` count too. The same inputs find the old Job, and nothing runs again. A repeat run on an installed cluster changes nothing.
@@ -134,7 +134,7 @@ A patch is a kustomize `Component`. The chart applies the patches in the order o
 | `20-storage-profile` | Generated from `storage` | Always. |
 | `25-atelet-selinux` | Generated from `selinux` | If `selinux.enabled` is `true`. |
 | `26-egress-trusted-ca` | Generated from `egress` | If `egress.trustedCaPem` is set. |
-| `27-egress-grpc` | Generated from `egress` | Always. |
+| `27-egress-grpc-logs` | Generated from `egress` | If `egress.grpcInfoLogs` is `true`. |
 | `30-postgres-sizing` | Generated from `postgres` | Always. |
 
 To add a static patch, add a directory with a `kustomization.yaml` to `charts/substrate-install/patches/`. Start the name with a number. Each patch holds `test` operations, so the install stops if a new upstream release moves the field that the patch changes.
@@ -208,24 +208,18 @@ Set `egress.trustedCaPem` to the PEM of the CA. It can hold more than one certif
 
 A value with only spaces counts as empty, and the chart then renders no Bundle and no patch. A value without `BEGIN CERTIFICATE` fails the schema.
 
-`ate-setup` applies `atenet-egress.yaml` on its own, outside the base kustomization. The `patch-egress` step therefore builds that manifest with the egress patches and writes it back. With a CA, the step fails if the manifest no longer reads `/etc/ssl/certs/ca-certificates.crt`. It always fails if the marker line `#ATE_EGRESS_INJECT_FLAGS` is not there exactly once. `make test-image` runs this step on the real release manifest. No check runs the private CA on a cluster.
+`ate-setup` applies `atenet-egress.yaml` on its own, outside the base kustomization. The `patch-egress` step therefore builds that manifest with the patch and writes it back. The step fails if the manifest no longer reads `/etc/ssl/certs/ca-certificates.crt`. It also fails if the marker line `#ATE_EGRESS_INJECT_FLAGS` is not there exactly once. `make test-image` runs this step on the real release manifest. No check runs it on a cluster.
 
-### gRPC on the egress gateway
+### gRPC logs of the egress gateway
 
-The `ext-proc` container of `atenet-egress` fetches each injected credential from the credential provider. The fetch has a fixed limit of 4 seconds. After 30 minutes with no call, gRPC closes the idle connection. The next call must then resolve the provider name again, inside that limit.
-
-The gRPC DNS resolver also looks up a TXT record and waits for the answer. Cluster DNS publishes no such record for the services the gateway calls. The lookup therefore tries every search domain, and it can leave the cluster. The patch `27-egress-grpc` sets `GRPC_ENABLE_TXT_SERVICE_CONFIG=false` on the container. This removes one possible delay. It is not a proven fix for a failed fetch.
-
-If a request fails with `credential fetch failed`, you can log the gRPC connections:
+The `ext-proc` container of `atenet-egress` fetches each injected credential from the credential provider. Use these logs to examine a request that fails with `credential fetch failed`.
 
 1. Set `egress.grpcInfoLogs: true`. The change starts a new install Job and restarts the egress gateway.
 2. Wait until the failure happens again.
 3. Read the log of the `ext-proc` container. The gRPC lines are plain text on stderr.
 4. Set `egress.grpcInfoLogs: false`.
 
-The lines show the state of each connection and the addresses that DNS returned. They cover every gRPC connection of the container. They hold no message content, so a fetched credential is not in them.
-
-Both settings apply to the default `envoy` dataplane only.
+The lines show the state of each connection and the addresses that DNS returned. They cover every gRPC connection of the container. They hold no message content, so a fetched credential is not in them. The setting applies to the default `envoy` dataplane only.
 
 ## Run workers
 
@@ -432,11 +426,11 @@ If an actor crashes, the registration Job reverts it to its last snapshot. The a
 
 CI runs all four. The render checks do not prove that an install works.
 
-`tests/egress-ca/test-image.sh` is the `patch-egress` part of `make test-image`. It renders the step with and without a test CA and runs it in the install image on the real `atenet-egress.yaml`. It verifies these things:
+`tests/egress-ca/test-image.sh` is the `patch-egress` part of `make test-image`. It renders the step and runs it in the install image on the real `atenet-egress.yaml`. It verifies these things:
 
-- Without a CA, the gRPC variables are at the end of the `ext-proc` variables. The order of the containers stays.
-- The step fails if the egress Deployment is gone.
-- With a CA, the bundle is mounted, and the marker `#ATE_EGRESS_INJECT_FLAGS` stays once, at the indent of the flags.
+- With gRPC logs only, the log variable is the last `ext-proc` variable, and the order of the containers stays.
+- With gRPC logs only, the step fails if the egress Deployment is gone.
+- With a test CA, the bundle is mounted, and the marker `#ATE_EGRESS_INJECT_FLAGS` stays once, at the indent of the flags.
 - The markers and placeholders that `ate-setup` replaces later are still there.
 - The step fails, and leaves the manifest unchanged, if the manifest no longer reads the CA file or the marker is missing.
 
@@ -469,7 +463,7 @@ Each workaround, the upstream issue behind it, and what to remove when the issue
 | Patch `25-atelet-selinux` and the worker admission policy | The pods run as `container_t` and cannot write `/var/lib/ate` | #3597 | Both `selinux` switches |
 | Patch `30-postgres-sizing` and the `patch-postgres` step | Upstream hardcodes the Postgres sizing | #3167, #3168 | The patch, the step and the `postgres` values |
 | Patch `26-egress-trusted-ca` and the trust-manager Bundle | The egress gateway reads one fixed CA file, so it trusts the public roots only | #2684, #3648 | The patch, the Bundle and `egress.trustedCaPem` |
-| Patch `27-egress-grpc` | A credential fetch has 4 seconds, and the gRPC DNS resolver also waits for a TXT lookup inside them | none known | The TXT variable. `egress.grpcInfoLogs` can stay. |
+| Patch `27-egress-grpc-logs` | `ate-setup` has no input for the environment of the egress gateway | none known | The patch. `egress.grpcInfoLogs` can stay. |
 | The stub `PodMonitoring` CRD | The manifests hold a `PodMonitoring` object, and `ate-setup` stops without the CRD | #2589 | The stub |
 | PodMonitors in `substrate-workers` | Upstream ships only the GKE `PodMonitoring` kind | #2589 | The PodMonitors |
 | gVisor class only | microVM assets need a cloud CLI outside kind | none known | `sandboxClasses: gvisor` in the chart |

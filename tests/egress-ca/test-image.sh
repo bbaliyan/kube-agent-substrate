@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Runs the patch-egress step of the install Job, as the chart renders it, inside the install image
-# against the real release manifest, with and without a private CA. A shell script because the check needs a few files and cases that a
-# Makefile recipe cannot hold readably. Usage: IMAGE=substrate-install:local tests/egress-ca/test-image.sh
+# against the real release manifest, with gRPC logs only and with a private CA. A shell script because the check
+# needs a few files and cases that a Makefile recipe cannot hold readably. Usage: IMAGE=substrate-install:local tests/egress-ca/test-image.sh
 set -euo pipefail
 
 image="${IMAGE:?set IMAGE to the install image}"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 build="$root/build/egress-ca"
 values="$root/charts/substrate-install/ci/aws-values.yaml"
-render=(helm template r "$root/charts/substrate-install" -f "$values" --set-string "egress.trustedCaPem=-----BEGIN CERTIFICATE-----TEST")
+render=(helm template r "$root/charts/substrate-install" -f "$values" --set-string "egress.trustedCaPem=-----BEGIN CERTIFICATE-----TEST" --set egress.grpcInfoLogs=true)
 
 rm -rf "$build"
 
@@ -29,8 +29,8 @@ cut_files() {
     test -s "$out/$file" || { echo "the chart renders no $file for the egress patches"; exit 1; }
   done
 }
-cut_files "$build/ca" "26-egress-trusted-ca 27-egress-grpc" "${render[@]}"
-cut_files "$build/default" "27-egress-grpc" helm template r "$root/charts/substrate-install" -f "$values" --set egress.grpcInfoLogs=true
+cut_files "$build/ca" "26-egress-trusted-ca 27-egress-grpc-logs" "${render[@]}"
+cut_files "$build/logs" "27-egress-grpc-logs" helm template r "$root/charts/substrate-install" -f "$values" --set egress.grpcInfoLogs=true
 
 docker run --rm --user 0 --entrypoint sh -v "$build:/in:ro" "$image" -euc '
   setup() {
@@ -51,24 +51,24 @@ docker run --rm --user 0 --entrypoint sh -v "$build:/in:ro" "$image" -euc '
   # What ate-setup replaces later, as counts: the two kinds of ext_proc marker, the image placeholder and the Envoy config.
   later() { for p in "^ *#ATE_MITM_EXTPROC_FILTER" "^ *#ATE_MITM_EXTPROC_CLUSTER" "\${ENVOY_DATAPLANE_IMAGE}" "  envoy.yaml: |"; do grep -c -- "$p" "$egress" || true; done | paste -sd" " -; }
 
-  setup default
+  setup logs
   count() { grep -c -- "$1" "$egress" || true; }
   kinds_before=$(count "^kind:")
   test "$(later)" = "2 1 1 1"
-  sh -ec "$(cat /in/default/step.sh)"
+  sh -ec "$(cat /in/logs/step.sh)"
   test "$(count "^kind:")" -eq "$kinds_before"
   test "$(later)" = "2 1 1 1"
   test "$(grep -c "^ *#ATE_EGRESS_INJECT_FLAGS" "$egress")" -eq 1
   test "$(containers)" = "name: envoy name: ext-proc"
-  test "$(extproc_env)" = "$upstream_env GRPC_ENABLE_TXT_SERVICE_CONFIG GRPC_GO_LOG_SEVERITY_LEVEL"
-  test "$(extproc_block | grep -c "name: GRPC_")" -eq 2
+  test "$(extproc_env)" = "$upstream_env GRPC_GO_LOG_SEVERITY_LEVEL"
+  test "$(extproc_block | grep -c "name: GRPC_")" -eq 1
   test "$(count "egress-ca-bundle")" -eq 0
-  echo "patch-egress without a CA: the gRPC variables are at the end of the ext-proc variables, and the containers keep their order"
+  echo "patch-egress with gRPC logs only: the log variable is the last ext-proc variable, and the containers keep their order"
 
-  setup default
+  setup logs
   sed -i "s/name: atenet-egress$/name: atenet-egress-renamed/" "$egress"
   cp "$egress" /tmp/before.yaml
-  if sh -ec "$(cat /in/default/step.sh)" >/dev/null 2>&1; then echo "the step passed although the Deployment is gone"; exit 1; fi
+  if sh -ec "$(cat /in/logs/step.sh)" >/dev/null 2>&1; then echo "the step passed although the Deployment is gone"; exit 1; fi
   cmp -s "$egress" /tmp/before.yaml || { echo "the failed step changed the manifest"; exit 1; }
   echo "patch-egress: fails when the egress Deployment is gone, and leaves the manifest alone"
 
@@ -82,8 +82,7 @@ docker run --rm --user 0 --entrypoint sh -v "$build:/in:ro" "$image" -euc '
   test "$(grep -c "mountPath: /etc/ssl/certs/ca-certificates.crt" "$egress")" -eq 1
   test "$(grep -c "name: egress-ca-bundle" "$egress")" -eq 3
   test "$(grep -c "egress-ca-sha256:" "$egress")" -eq 1
-  test "$(count "name: GRPC_ENABLE_TXT_SERVICE_CONFIG")" -eq 1
-  test "$(extproc_env)" = "$upstream_env GRPC_ENABLE_TXT_SERVICE_CONFIG"
+  test "$(extproc_env)" = "$upstream_env GRPC_GO_LOG_SEVERITY_LEVEL"
   test "$(containers)" = "name: envoy name: ext-proc"
   test "$(count "^kind:")" -eq "$kinds_before"
   test "$(later)" = "2 1 1 1"

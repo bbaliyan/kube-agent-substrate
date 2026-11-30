@@ -10,9 +10,7 @@
 # and SUBSTRATE_TAG together. Renovate does this in one pull request (renovate.json).
 # make test-image-registration fails if the binary is not the release and commit of
 # the install image.
-# To change jq or curl, set the version in both URLs and both checksums together.
-# These pins have no Renovate rule. Take the jq checksums from the sha256sum.txt of
-# the jq release.
+# Renovate also updates jq and curl, each version with its checksums (renovate.json).
 #
 # curl is for the chart substrate-idle-suspend of kube-ai-agents, which pulls this
 # image. It is a static build (musl).

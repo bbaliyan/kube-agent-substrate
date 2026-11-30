@@ -36,6 +36,32 @@
     },
     {
       "customType": "regex",
+      "description": "The jq release binaries of the registration image: the tag in the URL and the SHA256 of the file, which Renovate updates together",
+      "managerFilePatterns": [
+        "/^images/substrate-registration/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "--checksum=sha256:(?<currentDigest>[a-f0-9]{64})(?: --\\S+)* https://github\\.com/jqlang/jq/releases/download/(?<currentValue>jq-[^/]+)/"
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "depNameTemplate": "jqlang/jq",
+      "versioningTemplate": "regex:^jq-(?<major>\\d+)\\.(?<minor>\\d+)(\\.(?<patch>\\d+))?$"
+    },
+    {
+      "customType": "regex",
+      "description": "The static curl archives of the registration image. The version is in the URL twice, so the match covers the whole file name",
+      "managerFilePatterns": [
+        "/^images/substrate-registration/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "--checksum=sha256:(?<currentDigest>[a-f0-9]{64})(?: --\\S+)* https://github\\.com/stunnel/static-curl/releases/download/(?<currentValue>[^/]+)/curl-linux-\\w+-musl-[0-9.-]+\\.tar\\.xz"
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "depNameTemplate": "stunnel/static-curl",
+      "versioningTemplate": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(-(?<build>\\d+))?$"
+    },
+    {
+      "customType": "regex",
       "description": "Image pins that follow a renovate comment in the integration test files",
       "managerFilePatterns": [
         "/^tests/integration/.+\\.yaml$/"
@@ -46,6 +72,14 @@
     }
   ],
   "packageRules": [
+    {
+      "description": "Release binaries get the 3-day wait of the shared preset, which names only the github-releases and github-tags datasources",
+      "matchDepNames": [
+        "jqlang/jq",
+        "stunnel/static-curl"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
     {
       "description": "A Substrate release is its own pull request and is never merged by Renovate: read the release notes and the result of the patch checks first. It updates the tag and commit of the install image, the kubectl-ate binaries and checksums of the registration image, substrate.version and the chart appVersion together.",
       "matchDepNames": [

@@ -128,10 +128,15 @@ publish:
 image-registration:
 	docker build $(if $(PLATFORM),--platform $(PLATFORM)) --tag "$(REGISTRATION_IMAGE)" images/substrate-registration
 
-# Runs the tools of the image: kubectl-ate reports its version, jq parses and curl starts.
+# Runs the tools of the image: jq parses, curl starts and kubectl-ate reports the release
+# and commit that the install image builds, so the client matches the server.
 test-image-registration: image-registration
 	docker run --rm --entrypoint sh "$(REGISTRATION_IMAGE)" -euc '\
-	  kubectl-ate --version && echo "{\"a\":1}" | jq -e .a >/dev/null && bash --version >/dev/null && curl --version >/dev/null'
+	  echo "{\"a\":1}" | jq -e .a >/dev/null && bash --version >/dev/null && curl --version >/dev/null'
+	want="kubectl-ate version $$(sed -n 's/^ARG SUBSTRATE_TAG=//p' images/substrate-install/Dockerfile | head -1) commit=$$(sed -n 's/^ARG SUBSTRATE_COMMIT=//p' images/substrate-install/Dockerfile | head -1) "; \
+	got="$$(docker run --rm --entrypoint kubectl-ate "$(REGISTRATION_IMAGE)" --version)"; \
+	echo "$$got"; \
+	[[ "$$got" == "$$want"* ]] || { echo "expected: $$want"; exit 1; }
 
 # Pushes the multi-arch registration image and prints its digest. CI runs it on main only.
 publish-registration:

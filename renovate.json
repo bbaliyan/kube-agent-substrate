@@ -13,13 +13,25 @@
       "customType": "regex",
       "description": "The Substrate release that an image builds: the tag and the commit that it names, which Renovate updates together",
       "managerFilePatterns": [
-        "/^images/substrate-(install|registration)/Dockerfile$/",
+        "/^images/substrate-install/Dockerfile$/",
         "/^tests/integration/counter/Dockerfile$/"
       ],
       "matchStrings": [
         "ARG SUBSTRATE_TAG=(?<currentValue>v[^\\s]+)\\nARG SUBSTRATE_COMMIT=(?<currentDigest>[a-f0-9]{40})"
       ],
       "datasourceTemplate": "github-tags",
+      "depNameTemplate": "agent-substrate/substrate"
+    },
+    {
+      "customType": "regex",
+      "description": "The kubectl-ate release binaries of the registration image: the version in the URL and the SHA256 of the file, which Renovate updates together",
+      "managerFilePatterns": [
+        "/^images/substrate-registration/Dockerfile$/"
+      ],
+      "matchStrings": [
+        "--checksum=sha256:(?<currentDigest>[a-f0-9]{64})(?: --\\S+)* https://github\\.com/agent-substrate/substrate/releases/download/(?<currentValue>v[^/]+)/"
+      ],
+      "datasourceTemplate": "github-release-attachments",
       "depNameTemplate": "agent-substrate/substrate"
     },
     {
@@ -35,7 +47,7 @@
   ],
   "packageRules": [
     {
-      "description": "A Substrate release is its own pull request and is never merged by Renovate: read the release notes and the result of the patch checks first. It updates the tag and commit of both images, substrate.version and the chart appVersion together.",
+      "description": "A Substrate release is its own pull request and is never merged by Renovate: read the release notes and the result of the patch checks first. It updates the tag and commit of the install image, the kubectl-ate binaries and checksums of the registration image, substrate.version and the chart appVersion together.",
       "matchDepNames": [
         "agent-substrate/substrate"
       ],

@@ -368,7 +368,7 @@ CI builds two multi-arch (`amd64` and `arm64`) images on every push to `main` an
 | `ghcr.io/bbaliyan/kube-agent-substrate/substrate-install` | `ate-setup`, `kustomize` and the release checkout | `substrate-install` |
 | `ghcr.io/bbaliyan/kube-agent-substrate/substrate-registration` | `kubectl-ate`, `jq`, `curl` and `bash` | `substrate-registration` |
 
-The images build `ate-setup` and `kubectl-ate` from the release tag and verify the pinned commit. A running Job downloads nothing. The charts pull each image by digest. To read a digest, run `docker buildx imagetools inspect <image>:main-<short commit>`. The CI job summary also shows it.
+The install image builds `ate-setup` from the release tag and verifies the pinned commit. The registration image holds the `kubectl-ate` binary of the upstream release and verifies its pinned SHA256. A running Job downloads nothing. The charts pull each image by digest. To read a digest, run `docker buildx imagetools inspect <image>:main-<short commit>`. The CI job summary also shows it.
 
 ## Upgrade
 
@@ -376,14 +376,15 @@ The images build `ate-setup` and `kubectl-ate` from the release tag and verify t
 
 When upstream publishes a release, Renovate opens one pull request named `substrate release`, with the label `upstream-release`. Renovate never merges it. The pull request changes these together:
 
-- `SUBSTRATE_TAG` and `SUBSTRATE_COMMIT` in the install and the registration Dockerfile.
+- `SUBSTRATE_TAG` and `SUBSTRATE_COMMIT` in the install Dockerfile and the integration test counter Dockerfile.
+- `SUBSTRATE_TAG`, the two `kubectl-ate` URLs and their SHA256 checksums in the registration Dockerfile. Renovate takes the checksums from the files of the release.
 - `substrate.version` of `substrate-install`.
 - `appVersion` of the three charts that have one.
 
 Renovate does not change the worker image of `substrate-workers`. That image is a value that you set.
 
 1. Read the release notes of the new release.
-2. Wait for the CI jobs `image` and `integration`. The `image` job applies every patch to the manifests of the new release. A patch fails the build if upstream moved what it patches.
+2. Wait for the CI jobs `image` and `integration`. The `image` job applies every patch to the manifests of the new release. A patch fails the build if upstream moved what it patches. The job also fails if the `kubectl-ate` binary is not the release and commit of the install image.
 3. Merge the pull request.
 4. After the `publish` job pushes the new images, read their digests (see [Images](#images)).
 5. Follow the steps below to move a cluster to the new release.
@@ -408,7 +409,7 @@ If an actor crashes, the registration Job reverts it to its last snapshot. The a
 |---|---|---|
 | `make test-commit` | the kube-devenv image | YAML lint, chart lint and render with `kubeconform`, unit tests, the registration script against stubs, the template name contract, the `examples/onprem/` values and a secret scan |
 | `make test-image` | a host with Docker, `helm` and `awk` | Builds the install image and applies the patches to the real release manifests: the credential provider patch, the storage profile of each `ci` values file, the atelet SELinux patch, the Postgres sizing and the `patch-egress` step |
-| `make test-image-registration` | a host with Docker | Builds the registration image and runs its tools |
+| `make test-image-registration` | a host with Docker | Builds the registration image, runs its tools and verifies the release and commit of `kubectl-ate` |
 | `make test-integration` | a host with Docker, `kubectl`, `helm`, `jq` and `curl` | The full lifecycle on kind |
 
 CI runs all four. The render checks do not prove that an install works.

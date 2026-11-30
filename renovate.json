@@ -54,6 +54,7 @@
       "groupName": "substrate release",
       "groupSlug": "substrate-release",
       "automerge": false,
+      "minimumReleaseAge": "3 days",
       "labels": [
         "renovate",
         "upstream-release"

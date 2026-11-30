@@ -86,6 +86,10 @@ selinux:
 # It needs trust-manager with its default CA package. Empty changes nothing.
 egress:
   trustedCaPem: ""
+  # Set true to log the gRPC connections of the ext-proc container at info level: the state of each
+  # connection and what DNS returned. The lines go to stderr as plain text. They hold names and
+  # addresses, and no message content, so a fetched credential is not in them. The change rolls the gateway.
+  grpcInfoLogs: false
 
 # Render the control plane namespace with the privileged Pod Security level. Set false if you create the
 # namespace yourself: Helm cannot adopt a namespace that already exists. Then you must label it

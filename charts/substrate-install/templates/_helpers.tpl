@@ -164,6 +164,25 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "target" $target "patch" (toYaml $guard)) (dict "patch" (toYaml $merge)))) }}
 {{- end -}}
 
+{{- /* The egress gRPC patch: a Component that sets the gRPC environment of the ext-proc container of the egress gateway. That container calls the credential provider, inside a fixed deadline of 4 seconds. The DNS resolver of gRPC also looks up a TXT record for a service config, and waits for it. Cluster DNS publishes no such record, so the lookup walks the whole search list and can leave the cluster, and the gateway loses nothing without it. It uses JSON patch operations: a merge patch moves the container it names to the head of the list, and ate-setup needs envoy there. The test operation stops the install if upstream moves the container. The merge patch changes nothing and has no target, so kustomize fails the build if the Deployment is gone. */ -}}
+{{- define "substrate-install.egressGrpcPatch" -}}
+{{- $env := list (dict "name" "GRPC_ENABLE_TXT_SERVICE_CONFIG" "value" "false") -}}
+{{- if .Values.egress.grpcInfoLogs -}}
+{{- $env = append $env (dict "name" "GRPC_GO_LOG_SEVERITY_LEVEL" "value" "info") -}}
+{{- end -}}
+{{- $target := dict "kind" "Deployment" "name" "atenet-egress" -}}
+{{- $ops := list (dict "op" "test" "path" "/spec/template/spec/containers/1/name" "value" "ext-proc") -}}
+{{- range $env -}}
+{{- $ops = append $ops (dict "op" "add" "path" "/spec/template/spec/containers/1/env/-" "value" .) -}}
+{{- end -}}
+{{- $exists := dict "apiVersion" "apps/v1" "kind" "Deployment" "metadata" (dict "name" "atenet-egress" "namespace" "ate-system") -}}
+# Generated from the egress values. Do not edit.
+# Workaround: upstream waits for a DNS TXT lookup inside the deadline of a credential fetch, and does not
+# turn the lookup off. No upstream issue yet. Remove this when upstream turns it off, or no longer
+# resolves DNS inside that deadline.
+{{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "patch" (toYaml $exists)) (dict "target" $target "patch" (toYaml $ops)))) }}
+{{- end -}}
+
 {{- /* The name of the Bundle and of the config map that trust-manager makes from it. */ -}}
 {{- define "substrate-install.egressCaName" -}}egress-ca-bundle{{- end -}}
 
@@ -174,6 +193,7 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{- $_ := set $files (base (dir $path)) ($.Files.Get $path) -}}
 {{- end -}}
 {{- $_ := set $files "20-storage-profile" (include "substrate-install.storagePatch" .) -}}
+{{- $_ = set $files "27-egress-grpc" (include "substrate-install.egressGrpcPatch" .) -}}
 {{- $_ = set $files "30-postgres-sizing" (include "substrate-install.postgresPatch" .) -}}
 {{- if .Values.selinux.enabled -}}
 {{- $_ = set $files "25-atelet-selinux" (include "substrate-install.seLinuxPatch" .) -}}
@@ -199,29 +219,37 @@ components:
   - ../patches/30-postgres-sizing
 {{- end -}}
 
-{{- /* The kustomization that applies the egress CA patch to the egress manifest. The Job builds it over a copy of that manifest (see the job). */ -}}
+{{- /* The patches for the egress gateway manifest. */ -}}
+{{- define "substrate-install.egressPatchNames" -}}
+{{- $names := list "27-egress-grpc" -}}
+{{- if (trim .Values.egress.trustedCaPem) -}}
+{{- $names = prepend $names "26-egress-trusted-ca" -}}
+{{- end -}}
+{{- toJson $names -}}
+{{- end -}}
+
+{{- /* The kustomization that applies the egress patches to the egress manifest. The Job builds it over a copy of that manifest (see the job). */ -}}
 {{- define "substrate-install.egressBuild" -}}
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../egress-input.yaml
 components:
-  - ../patches/26-egress-trusted-ca
+{{- range include "substrate-install.egressPatchNames" . | fromJsonArray }}
+  - ../patches/{{ . }}
+{{- end }}
 {{- end -}}
 
-{{- /* The patches for the base kustomization. The Postgres patch and the egress CA patch are not among them: base holds neither manifest, and the Job builds each one on its own. */ -}}
+{{- /* The patches for the base kustomization. The Postgres patch and the egress patches are not among them: base holds neither manifest, and the Job builds each one on its own. */ -}}
 {{- define "substrate-install.basePatchNames" -}}
-{{- toJson (without (include "substrate-install.patchNames" . | fromJsonArray) "30-postgres-sizing" "26-egress-trusted-ca") -}}
+{{- toJson (without (include "substrate-install.patchNames" . | fromJsonArray) "30-postgres-sizing" "26-egress-trusted-ca" "27-egress-grpc") -}}
 {{- end -}}
 
 {{- /* Everything the Job reads from the config map, as JSON. */ -}}
 {{- define "substrate-install.configData" -}}
-{{- $data := dict "substrate-install.yaml" (include "substrate-install.document" .) "kubeconfig" (include "substrate-install.kubeconfig" .) "pg-build" (include "substrate-install.postgresBuild" .) -}}
+{{- $data := dict "substrate-install.yaml" (include "substrate-install.document" .) "kubeconfig" (include "substrate-install.kubeconfig" .) "pg-build" (include "substrate-install.postgresBuild" .) "egress-build" (include "substrate-install.egressBuild" .) -}}
 {{- range $name, $content := include "substrate-install.patchFiles" . | fromJson -}}
 {{- $_ := set $data (printf "patch-%s" $name) $content -}}
-{{- end -}}
-{{- if (trim .Values.egress.trustedCaPem) -}}
-{{- $_ := set $data "egress-build" (include "substrate-install.egressBuild" .) -}}
 {{- end -}}
 {{- toJson $data -}}
 {{- end -}}

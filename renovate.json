@@ -73,11 +73,14 @@
   ],
   "packageRules": [
     {
-      "description": "Release binaries get the 3-day wait of the shared preset, which names only the github-releases and github-tags datasources",
+      "description": "The release binaries of the registration image are never merged by Renovate. A file that is replaced under the same tag arrives as a digest update, which no release age delays, and the required checks do not include the image test. They get the 3-day wait of the shared preset, which names only the github-releases and github-tags datasources.",
       "matchDepNames": [
         "jqlang/jq",
         "stunnel/static-curl"
       ],
+      "groupName": "registration image tools",
+      "groupSlug": "registration-image-tools",
+      "automerge": false,
       "minimumReleaseAge": "3 days"
     },
     {

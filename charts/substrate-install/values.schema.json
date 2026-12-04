@@ -50,7 +50,7 @@
       "additionalProperties": false,
       "properties": {
         "enabled": { "type": "boolean" },
-        "endpoint": { "type": "string" }
+        "endpoint": { "type": "string", "pattern": "^(\\s*|http://\\S+)$" }
       }
     },
     "egress": {

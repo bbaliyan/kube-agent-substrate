@@ -227,9 +227,13 @@ Every control plane component reads the ConfigMap `ate-otel-config` with `envFro
 - `OTEL_METRICS_EXPORTER` to `prometheus`.
 - `ATE_WORKER_OTEL_TRACES_EXPORTER`, `ATE_WORKER_OTEL_LOGS_EXPORTER` and `ATE_WORKER_OTEL_METRICS_EXPORTER` to `none`.
 
-Without the address, the OTLP relay of `atelet` and the Envoy tracing of `atenet-router` stay off too. The log records stay on stdout, as they do upstream.
+Without the address, the OTLP relay of `atelet` and the Envoy tracing of `atenet-router` stay off too. The components still write their own logs to stdout. The records of actor events are not written anywhere, as with the upstream default.
 
 `ate-setup` applies `ate-otel-config.yaml` on its own as well as in the base kustomization. The `patch-otel` step therefore builds that file with the patch `27-otel-export` and writes it back. The step fails if a new release changes the upstream address, so that the patch is reviewed again. `make test-image` runs this step on the real release file.
+
+The agentgateway dataplane (`config.atenet.dataplane: agentgateway`) has its own collector address, which these values do not change. The default dataplane, `envoy`, reads the ConfigMap.
+
+The endpoint must start with `http://`. The OTLP relay of `atelet` and the Envoy tracing do not support TLS to the collector.
 
 Do not use `config.otlpEndpoint` for this. `ate-setup` applies it after each install and then restarts the whole control plane. The render fails if you set it together with the `otlp` values.
 

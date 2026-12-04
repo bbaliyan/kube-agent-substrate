@@ -99,6 +99,14 @@ tests:
             - {key: otel-build, path: kustomization.yaml}
         template: templates/job.yaml
 
+  - it: refuses an endpoint with TLS, which the relay of atelet cannot use
+    set:
+      otlp.endpoint: https://collector.example.svc:4317
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'otlp.endpoint'
+
   - it: fails when an endpoint is set and the export is off
     set:
       otlp.enabled: false

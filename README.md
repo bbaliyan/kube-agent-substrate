@@ -131,8 +131,8 @@ A patch is a kustomize `Component`. The chart applies the patches in the order o
 | Patch | Source | When |
 |---|---|---|
 | `10-atelet-no-credential-provider` | `charts/substrate-install/patches/` | Always. It removes the image credential provider flags and mounts of `atelet`. |
-| `20-storage-profile` | Generated from `storage` | Always. |
 | `15-atelet-snapshot-detach-delay` | Generated from `atelet` | If `atelet.snapshotDetachDelay` is set. |
+| `20-storage-profile` | Generated from `storage` | Always. |
 | `25-atelet-selinux` | Generated from `selinux` | If `selinux.enabled` is `true`. |
 | `26-egress-trusted-ca` | Generated from `egress` | If `egress.trustedCaPem` is set. |
 | `30-postgres-sizing` | Generated from `postgres` | Always. |
@@ -208,9 +208,9 @@ When an actor is suspended, `atelet` keeps its latest snapshot on the node. A re
 | Each suspended actor holds its snapshot on the node disk (`/var/lib/ate`) for longer. | The node disk is freed sooner. |
 | The actor stays on its node for longer. | The actor can resume on any node sooner. |
 
-The delay does not change how safe a snapshot is. `atelet` uploads it to object storage after `--snapshot-upload-delay` (5 minutes by default) in either case. If a node has no room for a resume, `atelet` detaches the suspended actors on that node before the delay ends.
+The delay does not change how safe a snapshot is. `atelet` uploads it to object storage after `--snapshot-upload-delay` (5 minutes by default) in either case. If an actor resumes on a node that has no room for it, the control plane detaches that one actor early and restores it on another node. The node does not free its disk on its own, so a full node can make a resume fail.
 
-Size the node disk for the snapshots of all the actors that are suspended within the delay. Use whole minutes or hours, such as `90m` or `24h`. The value must be 5 minutes or more, because `atelet` refuses a detach delay that is shorter than its upload delay. A lower value fails the render.
+Size the node disk for the snapshots of all the actors that are suspended within the delay. Use whole minutes or hours with up to 5 digits, such as `90m` or `24h`. The value must be 5 minutes or more, because `atelet` refuses a detach delay that is shorter than its upload delay. A lower value fails the render.
 
 The patch changes the pod template of `atelet`, so a change of the value restarts the `atelet` pods.
 

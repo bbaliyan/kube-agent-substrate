@@ -37,14 +37,16 @@ for profile in aws onprem; do \
     kustomize build --load-restrictor LoadRestrictionsNone . > /tmp/out.yaml && \
     keys=0 && if [ "$PROFILE" = onprem ]; then keys=2; fi && \
     spc=0 && if [ "$PROFILE" = onprem ]; then spc=1; fi && \
-    test "$(grep -c "type: spc_t$" /tmp/out.yaml)" -eq $spc &&     test "$(grep -c -- "- --snapshot-detach-delay=24h$" /tmp/out.yaml)" -eq $spc && \
+    detach=0 && if [ "$PROFILE" = onprem ]; then detach=1; fi && \
+    test "$(grep -c "type: spc_t$" /tmp/out.yaml)" -eq $spc && \
+    test "$(grep -c -- "- --snapshot-detach-delay=24h$" /tmp/out.yaml)" -eq $detach && \
     test "$(grep -c "name: ATE_STORAGE_BACKEND$" /tmp/out.yaml)" -eq 2 && \
     test "$(grep -A1 "name: ATE_STORAGE_BACKEND$" /tmp/out.yaml | grep -c "value: s3$")" -eq 2 && \
     test "$(grep -c "value: gcs$" /tmp/out.yaml)" -eq 0 && \
     test "$(grep -c "name: AWS_REGION$" /tmp/out.yaml)" -eq 2 && \
     test "$(grep -c "name: AWS_ENDPOINT_URL$" /tmp/out.yaml)" -eq $keys && \
     test "$(grep -c "name: AWS_ACCESS_KEY_ID$" /tmp/out.yaml)" -eq $keys && \
-    echo "profile $PROFILE: backend set on both plugin sidecars, spc_t and the detach delay on $spc atelet pod spec"' || exit 1; \
+    echo "profile $PROFILE: backend set on both plugin sidecars, spc_t on $spc and the detach delay on $detach atelet pod spec"' || exit 1; \
 done
 for case in default changed renamed; do \
   case $case in \

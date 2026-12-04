@@ -56,6 +56,23 @@ tests:
       - failedTemplate:
           errorPattern: 'snapshotDetachDelay'
 
+  - it: accepts the largest delay with 5 digits
+    set:
+      atelet.snapshotDetachDelay: 99999h
+    asserts:
+      - matchRegex:
+          path: data["patch-15-atelet-snapshot-detach-delay"]
+          pattern: 'value: --snapshot-detach-delay=99999h\n'
+        template: templates/configmap.yaml
+
+  - it: refuses a delay with more than 5 digits, which could overflow
+    set:
+      atelet.snapshotDetachDelay: 3000000h
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'snapshotDetachDelay'
+
   - it: refuses a delay of zero
     set:
       atelet.snapshotDetachDelay: 0h

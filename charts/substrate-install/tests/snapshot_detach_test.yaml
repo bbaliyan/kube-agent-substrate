@@ -1,0 +1,65 @@
+suite: substrate-install snapshot detach delay
+templates:
+  - templates/configmap.yaml
+  - templates/job.yaml
+values:
+  - ../ci/aws-values.yaml
+tests:
+  - it: keeps the upstream detach delay by default
+    asserts:
+      - notExists:
+          path: data["patch-15-atelet-snapshot-detach-delay"]
+        template: templates/configmap.yaml
+
+  - it: adds the flag to the atelet container
+    set:
+      atelet.snapshotDetachDelay: 24h
+    asserts:
+      - matchRegex:
+          path: data["patch-15-atelet-snapshot-detach-delay"]
+          pattern: 'op: test\n\s+path: /spec/template/spec/containers/0/name\n\s+value: atelet\n\s+- op: add\n\s+path: /spec/template/spec/containers/0/args/-\n\s+value: --snapshot-detach-delay=24h\n\s+target:\n\s+kind: DaemonSet\n\s+name: atelet'
+        template: templates/configmap.yaml
+      - equal:
+          path: spec.template.spec.initContainers[1].command
+          value:
+            - kustomize
+            - edit
+            - add
+            - component
+            - ../patches/10-atelet-no-credential-provider
+            - ../patches/15-atelet-snapshot-detach-delay
+            - ../patches/20-storage-profile
+        template: templates/job.yaml
+
+  - it: accepts the floor of 5 minutes
+    set:
+      atelet.snapshotDetachDelay: 5m
+    asserts:
+      - matchRegex:
+          path: data["patch-15-atelet-snapshot-detach-delay"]
+          pattern: 'value: --snapshot-detach-delay=5m\n'
+        template: templates/configmap.yaml
+
+  - it: fails below the snapshot upload delay of atelet
+    set:
+      atelet.snapshotDetachDelay: 4m
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'below 5m: atelet refuses a detach delay below its snapshot upload delay'
+
+  - it: refuses a delay that is not whole minutes or hours
+    set:
+      atelet.snapshotDetachDelay: 1h30m
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'snapshotDetachDelay'
+
+  - it: refuses a delay of zero
+    set:
+      atelet.snapshotDetachDelay: 0h
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'snapshotDetachDelay'

@@ -100,6 +100,7 @@ The `substrate-install` chart runs one Job that installs the release in `substra
 | `env` | `[]` | Environment of `ate-setup`. Use a `secretKeyRef` for secrets, such as `ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING`. |
 | `postgres.*` | upstream numbers | Size of the bundled Postgres (see [Postgres sizing](#postgres-sizing)). |
 | `selinux.*` | off | SELinux type of the `atelet` pods (see [SELinux](#selinux)). |
+| `atelet.snapshotDetachDelay` | `""` | How long a suspended actor keeps its snapshot on the node (see [Snapshot detach delay](#snapshot-detach-delay)). |
 | `egress.trustedCaPem` | `""` | A private CA for the egress gateway (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)). |
 | `createNamespace` | `true` | Renders the namespace `ate-system` with the `privileged` Pod Security level. Set it to `false` if you create the namespace yourself. |
 | `rbac.clusterRole` | `cluster-admin` | The role of the Job. The install creates cluster roles, and an account can only grant what it holds. |
@@ -131,6 +132,7 @@ A patch is a kustomize `Component`. The chart applies the patches in the order o
 |---|---|---|
 | `10-atelet-no-credential-provider` | `charts/substrate-install/patches/` | Always. It removes the image credential provider flags and mounts of `atelet`. |
 | `20-storage-profile` | Generated from `storage` | Always. |
+| `15-atelet-snapshot-detach-delay` | Generated from `atelet` | If `atelet.snapshotDetachDelay` is set. |
 | `25-atelet-selinux` | Generated from `selinux` | If `selinux.enabled` is `true`. |
 | `26-egress-trusted-ca` | Generated from `egress` | If `egress.trustedCaPem` is set. |
 | `30-postgres-sizing` | Generated from `postgres` | Always. |
@@ -193,6 +195,24 @@ On nodes that enforce SELinux, such as the RHEL family, the `atelet` and worker 
 With a type other than `spc_t`, a missing level fails the render. Without a fixed level, each container of the `atelet` pod gets its own MCS categories, and the object-store plugin cannot read the pod files.
 
 Known limit of `container_engine_t`: the policy denies `atelet` the connection to the kubelet socket. The node then offers no `ate.dev/kvm` resource. The gVisor class does not need it. This limit was seen in the manual run, and no check verifies it.
+
+### Snapshot detach delay
+
+When an actor is suspended, `atelet` keeps its latest snapshot on the node. A resume within the detach delay restores from these local files. After the delay, `atelet` deletes them, and a resume downloads the snapshot from object storage first. This cold restore can take several seconds. It can be longer than a caller waits, such as a webhook with a fixed timeout of 10 seconds.
+
+`atelet.snapshotDetachDelay` sets the `--snapshot-detach-delay` flag of `atelet`. Empty keeps the upstream default of 30 minutes.
+
+| Longer delay | Shorter delay |
+|---|---|
+| More resumes are fast, from the local files. | More resumes are cold restores. |
+| Each suspended actor holds its snapshot on the node disk (`/var/lib/ate`) for longer. | The node disk is freed sooner. |
+| The actor stays on its node for longer. | The actor can resume on any node sooner. |
+
+The delay does not change how safe a snapshot is. `atelet` uploads it to object storage after `--snapshot-upload-delay` (5 minutes by default) in either case. If a node has no room for a resume, `atelet` detaches the suspended actors on that node before the delay ends.
+
+Size the node disk for the snapshots of all the actors that are suspended within the delay. Use whole minutes or hours, such as `90m` or `24h`. The value must be 5 minutes or more, because `atelet` refuses a detach delay that is shorter than its upload delay. A lower value fails the render.
+
+The patch changes the pod template of `atelet`, so a change of the value restarts the `atelet` pods.
 
 ### Trust a private CA on the egress gateway
 

@@ -45,6 +45,13 @@
     },
     "createNamespace": { "type": "boolean" },
     "podMonitoringCrdStub": { "type": "boolean" },
+    "atelet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotDetachDelay": { "type": "string", "pattern": "^([1-9][0-9]*[mh])?$" }
+      }
+    },
     "egress": {
       "type": "object",
       "additionalProperties": false,

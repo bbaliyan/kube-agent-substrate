@@ -18,6 +18,8 @@ storage:
         secretKeyRemoteKey: example/object-store/secret-access-key
 selinux:
   enabled: true
+atelet:
+  snapshotDetachDelay: 24h
 config:
   clusterSize: size0
   ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/example/sa/frontend

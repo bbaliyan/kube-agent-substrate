@@ -150,6 +150,21 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "patch" (toYaml $merge)))) }}
 {{- end -}}
 
+{{- /* The snapshot detach patch: a Component that adds --snapshot-detach-delay to atelet. The value is whole minutes or hours, so the render can check the floor: atelet refuses a delay below its --snapshot-upload-delay, 5 minutes by default. The test operation stops the install if upstream moves the atelet container. */ -}}
+{{- define "substrate-install.snapshotDetachPatch" -}}
+{{- $delay := .Values.atelet.snapshotDetachDelay -}}
+{{- $minutes := ternary (mul 60 (trimSuffix "h" $delay | atoi)) (trimSuffix "m" $delay | atoi) (hasSuffix "h" $delay) -}}
+{{- if lt $minutes 5 -}}
+{{- fail (printf "atelet.snapshotDetachDelay %q is below 5m: atelet refuses a detach delay below its snapshot upload delay of 5 minutes" $delay) -}}
+{{- end -}}
+{{- $target := dict "kind" "DaemonSet" "name" "atelet" -}}
+{{- $ops := list
+    (dict "op" "test" "path" "/spec/template/spec/containers/0/name" "value" "atelet")
+    (dict "op" "add" "path" "/spec/template/spec/containers/0/args/-" "value" (printf "--snapshot-detach-delay=%s" $delay)) -}}
+# Generated from the atelet values. Do not edit.
+{{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "target" $target "patch" (toYaml $ops)))) }}
+{{- end -}}
+
 {{- /* The egress CA patch: a Component that mounts the trust-manager bundle over the file the egress gateway reads to check upstream certificates. The pod annotation holds a hash of the PEM, so a change of the CA rolls the gateway: a file mounted with subPath does not update in a running pod. The test operation stops the install if upstream moves the envoy container. */ -}}
 {{- define "substrate-install.egressCaPatch" -}}
 {{- $target := dict "kind" "Deployment" "name" "atenet-egress" -}}
@@ -177,6 +192,9 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{- $_ = set $files "30-postgres-sizing" (include "substrate-install.postgresPatch" .) -}}
 {{- if .Values.selinux.enabled -}}
 {{- $_ = set $files "25-atelet-selinux" (include "substrate-install.seLinuxPatch" .) -}}
+{{- end -}}
+{{- if .Values.atelet.snapshotDetachDelay -}}
+{{- $_ = set $files "15-atelet-snapshot-detach-delay" (include "substrate-install.snapshotDetachPatch" .) -}}
 {{- end -}}
 {{- if (trim .Values.egress.trustedCaPem) -}}
 {{- $_ = set $files "26-egress-trusted-ca" (include "substrate-install.egressCaPatch" .) -}}

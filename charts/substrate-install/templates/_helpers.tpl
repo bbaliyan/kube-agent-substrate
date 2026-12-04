@@ -145,7 +145,7 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{- end -}}
 {{- $podSpec := dict "securityContext" (dict "seLinuxOptions" $options) -}}
 {{- if ne .Values.selinux.type "spc_t" -}}
-{{- /* A confined type cannot connect to the kubelet socket, so the device plugin would log an error every 5 seconds. Without the plugin directory, atelet logs once and skips the plugin. Deleting an item that upstream has dropped does nothing. */ -}}
+{{- /* A confined type cannot connect to the kubelet socket, so the device plugin would log an error every 5 seconds. Without the plugin directory, atelet logs once and skips the plugin. Deleting an item that upstream has dropped does nothing. If upstream renames both the volume and the mount path, the patch does nothing and the errors come back. */ -}}
 {{- $_ := set $podSpec "volumes" (list (dict "name" "device-plugins" "$patch" "delete")) -}}
 {{- $_ = set $podSpec "containers" (list (dict "name" "atelet" "volumeMounts" (list (dict "mountPath" "/var/lib/kubelet/device-plugins" "$patch" "delete")))) -}}
 {{- end -}}
@@ -153,6 +153,9 @@ current-context: {{ include "substrate-install.contextName" . }}
 # Generated from the selinux values. Do not edit.
 # Workaround: atelet pods run as container_t on SELinux nodes and cannot write /var/lib/ate.
 # Upstream issue: agent-substrate/substrate#3597.
+{{- if ne .Values.selinux.type "spc_t" }}
+# Workaround: atelet retries the device plugin registration at ERROR every 5 seconds, with no back-off and no switch.
+{{- end }}
 {{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "patch" (toYaml $merge)))) }}
 {{- end -}}
 

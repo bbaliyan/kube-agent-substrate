@@ -194,7 +194,7 @@ On nodes that enforce SELinux, such as the RHEL family, the `atelet` and worker 
 
 With a type other than `spc_t`, a missing level fails the render. Without a fixed level, each container of the `atelet` pod gets its own MCS categories, and the object-store plugin cannot read the pod files.
 
-Known limit of `container_engine_t`: the policy denies `atelet` the connection to the kubelet socket. The node then offers no `ate.dev/kvm` resource. The gVisor class does not need it. This limit was seen in the manual run, and no check verifies it.
+Known limit of `container_engine_t`: the policy denies `atelet` the connection to the kubelet socket. The node then offers no `ate.dev/kvm` resource. The gVisor class does not need it. This limit was seen in the manual run, and no check verifies it. With a type other than `spc_t`, the patch removes the kubelet device plugin folder from `atelet`. Without it, `atelet` logs one line and does not start the device plugin. With the folder, the plugin logs a failed registration every 5 seconds.
 
 ### Snapshot detach delay
 

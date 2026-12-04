@@ -80,8 +80,28 @@ spec:
             - {name: work, mountPath: /work}
             - {name: patches, mountPath: {{ $patchDir }}, readOnly: true}
             - {name: pg-build, mountPath: /work/manifests/ate-install/pg-build, readOnly: true}
+{{- if include "substrate-install.otelChanged" . }}
+        # Step 4: set the OTLP export. ate-setup applies ate-otel-config.yaml on its own as well as in the base
+        # kustomization, so step 2 alone does not hold. Build that manifest with the patch and write it back over itself.
+        - name: patch-otel
+          image: {{ $image }}
+          command:
+            - kustomize
+            - build
+            - --load-restrictor
+            - LoadRestrictionsNone
+            - /work/manifests/ate-install/otel-build
+            - -o
+            - /work/manifests/ate-install/ate-otel-config.yaml
+          securityContext:
+            {{- include "substrate-install.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: patches, mountPath: {{ $patchDir }}, readOnly: true}
+            - {name: otel-build, mountPath: /work/manifests/ate-install/otel-build, readOnly: true}
+{{- end }}
 {{- if (trim .Values.egress.trustedCaPem) }}
-        # Step 4: add the private CA to the egress gateway. ate-setup reads atenet-egress.yaml on its own,
+        # Step 5: add the private CA to the egress gateway. ate-setup reads atenet-egress.yaml on its own,
         # outside the base kustomization, so step 2 cannot reach it. Build the manifest with the patch and
         # write it back over itself. kustomize drops comments, and ate-setup needs the marker comment of the
         # credential flags, so the marker is a list item during the build. The step fails if the marker does
@@ -130,6 +150,13 @@ spec:
             - {name: config, mountPath: /config, readOnly: true}
             - {name: tmp, mountPath: /tmp}
       volumes:
+        {{- if include "substrate-install.otelChanged" . }}
+        - name: otel-build
+          configMap:
+            name: {{ include "substrate-install.fullname" . }}-{{ include "substrate-install.hash" . }}
+            items:
+              - {key: otel-build, path: kustomization.yaml}
+        {{- end }}
         {{- if (trim .Values.egress.trustedCaPem) }}
         - name: egress-build
           configMap:

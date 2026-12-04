@@ -87,6 +87,16 @@ selinux:
 egress:
   trustedCaPem: ""
 
+# The OTLP export of the control plane and the workers. Upstream sends it to a collector address that exists only on
+# GKE, so on other clusters each component logs "name resolver error: produced zero addresses". Leave both values
+# at the default to keep the upstream address.
+# endpoint: the OTLP gRPC collector, for example http://otel-collector.monitoring.svc:4317.
+# enabled: false turns the OTLP export off. The metrics stay on the /metrics endpoints for a Prometheus scrape.
+# Do not set config.otlpEndpoint as well: ate-setup applies that value after the install and restarts the control plane.
+otlp:
+  enabled: true
+  endpoint: ""
+
 # Render the control plane namespace with the privileged Pod Security level. Set false if you create the
 # namespace yourself: Helm cannot adopt a namespace that already exists. Then you must label it
 # pod-security.kubernetes.io/enforce=privileged, or a cluster that enforces a stricter level rejects the pods.

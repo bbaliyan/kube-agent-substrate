@@ -45,6 +45,14 @@
     },
     "createNamespace": { "type": "boolean" },
     "podMonitoringCrdStub": { "type": "boolean" },
+    "otlp": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "endpoint": { "type": "string" }
+      }
+    },
     "egress": {
       "type": "object",
       "additionalProperties": false,

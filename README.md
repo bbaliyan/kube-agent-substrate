@@ -101,6 +101,7 @@ The `substrate-install` chart runs one Job that installs the release in `substra
 | `postgres.*` | upstream numbers | Size of the bundled Postgres (see [Postgres sizing](#postgres-sizing)). |
 | `selinux.*` | off | SELinux type of the `atelet` pods (see [SELinux](#selinux)). |
 | `egress.trustedCaPem` | `""` | A private CA for the egress gateway (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)). |
+| `otlp.endpoint`, `otlp.enabled` | `""`, `true` | Where the OTLP telemetry goes, or no OTLP export (see [OTLP export](#otlp-export)). |
 | `createNamespace` | `true` | Renders the namespace `ate-system` with the `privileged` Pod Security level. Set it to `false` if you create the namespace yourself. |
 | `rbac.clusterRole` | `cluster-admin` | The role of the Job. The install creates cluster roles, and an account can only grant what it holds. |
 | `backoffLimit` | `2` | Retries of the Job |
@@ -118,8 +119,9 @@ The chart sets some parts of the document, and a value cannot change them. These
 1. The `seed` init container copies the release checkout from the image to a writable volume.
 2. The `patch` init container adds each patch to the kustomization of that copy.
 3. The `patch-postgres` init container writes the Postgres sizing over the Postgres manifest.
-4. If `egress.trustedCaPem` is set, the `patch-egress` init container writes the CA mount over the egress gateway manifest.
-5. The `deploy` container runs `ate-setup deploy` on the patched copy.
+4. If `otlp.endpoint` is set or `otlp.enabled` is `false`, the `patch-otel` init container writes the OTLP settings over the OTLP ConfigMap.
+5. If `egress.trustedCaPem` is set, the `patch-egress` init container writes the CA mount over the egress gateway manifest.
+6. The `deploy` container runs `ate-setup deploy` on the patched copy.
 
 The Job and its ConfigMap carry a hash of the Job inputs in their names. A change to one of these inputs creates a new Job: the image, the patches, the config, the environment and the resources. The node selector, the tolerations, the service account, `backoffLimit` and `activeDeadlineSeconds` count too. The same inputs find the old Job, and nothing runs again. A repeat run on an installed cluster changes nothing.
 
@@ -133,6 +135,7 @@ A patch is a kustomize `Component`. The chart applies the patches in the order o
 | `20-storage-profile` | Generated from `storage` | Always. |
 | `25-atelet-selinux` | Generated from `selinux` | If `selinux.enabled` is `true`. |
 | `26-egress-trusted-ca` | Generated from `egress` | If `egress.trustedCaPem` is set. |
+| `27-otel-export` | Generated from `otlp` | If `otlp.endpoint` is set or `otlp.enabled` is `false`. |
 | `30-postgres-sizing` | Generated from `postgres` | Always. |
 
 To add a static patch, add a directory with a `kustomization.yaml` to `charts/substrate-install/patches/`. Start the name with a number. Each patch holds `test` operations, so the install stops if a new upstream release moves the field that the patch changes.
@@ -207,6 +210,35 @@ Set `egress.trustedCaPem` to the PEM of the CA. It can hold more than one certif
 A value with only spaces counts as empty, and the chart then renders no Bundle and no patch. A value without `BEGIN CERTIFICATE` fails the schema.
 
 `ate-setup` applies `atenet-egress.yaml` on its own, outside the base kustomization. The `patch-egress` step therefore builds that manifest with the patch and writes it back. The step fails if the manifest no longer reads `/etc/ssl/certs/ca-certificates.crt`. It also fails if the marker line `#ATE_EGRESS_INJECT_FLAGS` is not there exactly once. `make test-image` runs this step on the real release manifest. No check runs it on a cluster.
+
+### OTLP export
+
+Every control plane component reads the ConfigMap `ate-otel-config` with `envFrom`, and `ate-controller` copies it to the worker pods. Upstream v1.0.1 sets the collector address to a service that exists only on GKE. On other clusters, each component then logs `name resolver error: produced zero addresses` all the time.
+
+| Values | Result |
+|---|---|
+| Default | The upstream address stays. |
+| `otlp.endpoint` set | Traces and metrics go to that OTLP gRPC collector, for example `http://otel-collector.monitoring.svc:4317`. |
+| `otlp.enabled: false` | No OTLP export. The control plane serves its metrics on `/metrics` only, for a Prometheus scrape. The worker pods export nothing. |
+
+`otlp.enabled: false` removes the collector address and sets these keys:
+
+- `OTEL_TRACES_EXPORTER` and `OTEL_LOGS_EXPORTER` to `none`.
+- `OTEL_METRICS_EXPORTER` to `prometheus`.
+- `ATE_WORKER_OTEL_TRACES_EXPORTER`, `ATE_WORKER_OTEL_LOGS_EXPORTER` and `ATE_WORKER_OTEL_METRICS_EXPORTER` to `none`.
+
+Without the address, the OTLP relay of `atelet` and the Envoy tracing of `atenet-router` stay off too. The log records stay on stdout, as they do upstream.
+
+`ate-setup` applies `ate-otel-config.yaml` on its own as well as in the base kustomization. The `patch-otel` step therefore builds that file with the patch `27-otel-export` and writes it back. The step fails if the file has no `OTEL_EXPORTER_OTLP_ENDPOINT`. `make test-image` runs this step on the real release file.
+
+Do not use `config.otlpEndpoint` for this. `ate-setup` applies it after each install and then restarts the whole control plane. The render fails if you set it together with the `otlp` values.
+
+A change of the ConfigMap does not restart the pods that read it. On an installed cluster, restart the control plane after a change:
+
+1. Run `kubectl -n ate-system rollout restart deployment ate-api-server ate-controller atenet-router atenet-egress`.
+2. Run `kubectl -n ate-system rollout restart daemonset atelet`.
+
+A worker pod reads the settings when it starts.
 
 ## Run workers
 

@@ -28,7 +28,7 @@ for profile in aws onprem; do \
     | awk '/^  patch-20-storage-profile: /{f=1;next} f&&/^    /{sub(/^    /,"");print;next} f{exit}' > "$dir/20-storage-profile/kustomization.yaml"; \
   helm template r charts/substrate-install -f charts/substrate-install/ci/$profile-values.yaml -s templates/configmap.yaml \
     | awk '/^  patch-25-atelet-selinux: /{f=1;next} f&&/^    /{sub(/^    /,"");print;next} f{exit}' > "$dir.selinux"; \
-  if [ -s "$dir.selinux" ]; then mkdir "$dir/25-atelet-selinux" && mv "$dir.selinux" "$dir/25-atelet-selinux/kustomization.yaml"; fi; \
+  if [ -s "$dir.selinux" ]; then mkdir "$dir/25-atelet-selinux" && mv "$dir.selinux" "$dir/25-atelet-selinux/kustomization.yaml"; fi;   helm template r charts/substrate-install -f charts/substrate-install/ci/$profile-values.yaml -s templates/configmap.yaml     | awk '/^  patch-15-atelet-snapshot-detach-delay: /{f=1;next} f&&/^    /{sub(/^    /,"");print;next} f{exit}' > "$dir.detach";   if [ -s "$dir.detach" ]; then mkdir "$dir/15-atelet-snapshot-detach-delay" && mv "$dir.detach" "$dir/15-atelet-snapshot-detach-delay/kustomization.yaml"; fi; \
   docker run --rm --entrypoint sh -e PROFILE=$profile -v "$root/$dir:/patches:ro" "$image" -euc '\
     mkdir /tmp/work && cp -a /opt/substrate/. /tmp/work/ && \
     mkdir /tmp/work/manifests/ate-install/patches && cp -r /patches/. /tmp/work/manifests/ate-install/patches/ && \
@@ -37,14 +37,16 @@ for profile in aws onprem; do \
     kustomize build --load-restrictor LoadRestrictionsNone . > /tmp/out.yaml && \
     keys=0 && if [ "$PROFILE" = onprem ]; then keys=2; fi && \
     spc=0 && if [ "$PROFILE" = onprem ]; then spc=1; fi && \
+    detach=0 && if [ "$PROFILE" = onprem ]; then detach=1; fi && \
     test "$(grep -c "type: spc_t$" /tmp/out.yaml)" -eq $spc && \
+    test "$(grep -c -- "- --snapshot-detach-delay=24h$" /tmp/out.yaml)" -eq $detach && \
     test "$(grep -c "name: ATE_STORAGE_BACKEND$" /tmp/out.yaml)" -eq 2 && \
     test "$(grep -A1 "name: ATE_STORAGE_BACKEND$" /tmp/out.yaml | grep -c "value: s3$")" -eq 2 && \
     test "$(grep -c "value: gcs$" /tmp/out.yaml)" -eq 0 && \
     test "$(grep -c "name: AWS_REGION$" /tmp/out.yaml)" -eq 2 && \
     test "$(grep -c "name: AWS_ENDPOINT_URL$" /tmp/out.yaml)" -eq $keys && \
     test "$(grep -c "name: AWS_ACCESS_KEY_ID$" /tmp/out.yaml)" -eq $keys && \
-    echo "profile $PROFILE: backend set on both plugin sidecars, spc_t on $spc atelet pod spec"' || exit 1; \
+    echo "profile $PROFILE: backend set on both plugin sidecars, spc_t on $spc and the detach delay on $detach atelet pod spec"' || exit 1; \
 done
 for case in default changed renamed; do \
   case $case in \

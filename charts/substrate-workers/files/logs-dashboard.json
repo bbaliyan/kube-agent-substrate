@@ -1,0 +1,805 @@
+{
+ "title": "Agent Substrate logs",
+ "uid": "agent-substrate-logs",
+ "tags": [
+  "agent-substrate"
+ ],
+ "schemaVersion": 39,
+ "description": "Logs of the Agent Substrate control plane, network and workers, from Loki. It needs the Kubernetes labels namespace, pod and container on each stream.",
+ "graphTooltip": 1,
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "refresh": "1m",
+ "editable": true,
+ "templating": {
+  "list": [
+   {
+    "name": "datasource",
+    "label": "Data source",
+    "type": "datasource",
+    "query": "loki",
+    "current": {}
+   },
+   {
+    "name": "namespace",
+    "label": "Namespace",
+    "type": "query",
+    "datasource": {
+     "type": "loki",
+     "uid": "${datasource}"
+    },
+    "query": "label_values({container=\"atelet\"}, namespace)",
+    "refresh": 2,
+    "description": "The namespace of the Substrate control plane: where atelet runs."
+   },
+   {
+    "name": "component",
+    "label": "Component",
+    "type": "query",
+    "datasource": {
+     "type": "loki",
+     "uid": "${datasource}"
+    },
+    "query": "label_values({namespace=\"$namespace\"}, container)",
+    "refresh": 2,
+    "includeAll": true,
+    "multi": true,
+    "allValue": ".+",
+    "current": {
+     "text": "All",
+     "value": "$__all"
+    }
+   },
+   {
+    "name": "atespace",
+    "label": "Atespace",
+    "type": "textbox",
+    "query": ".*",
+    "current": {
+     "text": ".*",
+     "value": ".*"
+    },
+    "description": "A regular expression for the atespace of the actor."
+   },
+   {
+    "name": "actor",
+    "label": "Actor",
+    "type": "textbox",
+    "query": ".*",
+    "current": {
+     "text": ".*",
+     "value": ".*"
+    },
+    "description": "A regular expression for the name of the actor."
+   },
+   {
+    "name": "search",
+    "label": "Search",
+    "type": "textbox",
+    "query": "",
+    "current": {
+     "text": "",
+     "value": ""
+    },
+    "description": "Text or a regular expression to find in a log line. Case does not matter."
+   },
+   {
+    "name": "level",
+    "label": "Error levels",
+    "type": "custom",
+    "query": "ERROR,WARN",
+    "multi": true,
+    "includeAll": false,
+    "current": {
+     "text": [
+      "ERROR"
+     ],
+     "value": [
+      "ERROR"
+     ]
+    },
+    "options": [
+     {
+      "text": "ERROR",
+      "value": "ERROR",
+      "selected": true
+     },
+     {
+      "text": "WARN",
+      "value": "WARN",
+      "selected": false
+     }
+    ]
+   },
+   {
+    "name": "otel_noise",
+    "label": "OTel export noise",
+    "type": "custom",
+    "query": "Hide : exporter export timeout,Show : ^$",
+    "current": {
+     "text": "Hide",
+     "value": "exporter export timeout"
+    },
+    "description": "Hide the lines about telemetry that could not be exported. It applies to every log panel.",
+    "options": [
+     {
+      "text": "Hide",
+      "value": "exporter export timeout",
+      "selected": true
+     },
+     {
+      "text": "Show",
+      "value": "^$",
+      "selected": false
+     }
+    ]
+   }
+  ]
+ },
+ "panels": [
+  {
+   "type": "row",
+   "title": "Overview",
+   "collapsed": false,
+   "panels": [],
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 1
+   },
+   "id": 1,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Log lines, by component",
+   "description": "Log lines of each container in a step. The actor filters do not apply here.",
+   "targets": [
+    {
+     "expr": "sum by (container)(count_over_time({namespace=\"$namespace\", container=~\"$component\"} |~ \"(?i)$search\" !~ \"$otel_noise\" [$__auto]))",
+     "legendFormat": "{{container}}",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 80,
+      "lineWidth": 1,
+      "showPoints": "never",
+      "axisSoftMin": 0,
+      "stacking": {
+       "mode": "normal"
+      }
+     },
+     "color": {
+      "mode": "palette-classic"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 1,
+    "w": 12,
+    "h": 8
+   },
+   "id": 2,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Errors, by component",
+   "description": "Log lines at the levels you select, in a step. The actor filters do not apply here.",
+   "targets": [
+    {
+     "expr": "sum by (container)(count_over_time({namespace=\"$namespace\", container=~\"$component\"} |~ \"\\\"level\\\":\\\"(${level:pipe})\\\"\" |~ \"(?i)$search\" !~ \"$otel_noise\" [$__auto]))",
+     "legendFormat": "{{container}}",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 80,
+      "lineWidth": 1,
+      "showPoints": "never",
+      "axisSoftMin": 0,
+      "stacking": {
+       "mode": "normal"
+      }
+     },
+     "color": {
+      "mode": "palette-classic"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 1,
+    "w": 12,
+    "h": 8
+   },
+   "id": 3,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Errors",
+   "description": "JSON log lines at the levels you select, from the selected components. Use the OTel export noise toggle to show or hide the lines about telemetry that could not be exported, such as \"name resolver error: produced zero addresses\".",
+   "targets": [
+    {
+     "expr": "{namespace=\"$namespace\", container=~\"$component\"} |~ \"\\\"level\\\":\\\"(${level:pipe})\\\"\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 9,
+    "w": 24,
+    "h": 10
+   },
+   "id": 4,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "row",
+   "title": "Actor lifecycle",
+   "collapsed": false,
+   "panels": [],
+   "gridPos": {
+    "x": 0,
+    "y": 19,
+    "w": 24,
+    "h": 1
+   },
+   "id": 5,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "state-timeline",
+   "title": "Lifecycle timeline",
+   "description": "Resume, suspend, create and delete from the API server, and restore and checkpoint from atelet, for each actor. A cell is a step that has the event. The snapshot kind is in brackets.",
+   "targets": [
+    {
+     "expr": "sum by (actor, event)(count_over_time({namespace=\"$namespace\", container=~\"ate-api-server|atelet\"} |~ \"Actor state changed|Restore timing breakdown|Checkpoint timing breakdown\" | json msg, a1=\"[\\\"ate.atespace\\\"]\", n1=\"[\\\"ate.actor.name\\\"]\", op=\"[\\\"ate.actor.operation.name\\\"]\", st=\"[\\\"ate.actor.state\\\"]\", kind=\"[\\\"ate.snapshot.kind\\\"]\" | __error__=\"\" | a1=~\"$atespace\" | n1=~\"$actor\" | st!~\".+ing\" or st=\"running\" | label_format actor=\"{{ .a1 }}/{{ .n1 }}\", event=`{{ if eq .msg \"Actor state changed\" }}{{ .op }}{{ else if eq .msg \"Restore timing breakdown\" }}restore ({{ .kind }}){{ else }}checkpoint ({{ .kind }}){{ end }}` [$__auto]))",
+     "legendFormat": "{{actor}} {{event}}",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "color": {
+      "mode": "fixed",
+      "fixedColor": "blue"
+     },
+     "custom": {
+      "fillOpacity": 80,
+      "lineWidth": 0
+     },
+     "decimals": 0
+    },
+    "overrides": []
+   },
+   "options": {
+    "showValue": "never",
+    "mergeValues": false,
+    "rowHeight": 0.8,
+    "alignValue": "left",
+    "legend": {
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 20,
+    "w": 24,
+    "h": 9
+   },
+   "id": 6,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Lifecycle events",
+   "description": "The same events as lines, newest first.",
+   "targets": [
+    {
+     "expr": "{namespace=\"$namespace\", container=~\"ate-api-server|atelet\"} |~ \"Actor state changed|Restore timing breakdown|Checkpoint timing breakdown\" | json msg, a1=\"[\\\"ate.atespace\\\"]\", n1=\"[\\\"ate.actor.name\\\"]\", op=\"[\\\"ate.actor.operation.name\\\"]\", st=\"[\\\"ate.actor.state\\\"]\", kind=\"[\\\"ate.snapshot.kind\\\"]\" | __error__=\"\" | a1=~\"$atespace\" | n1=~\"$actor\" | st!~\".+ing\" or st=\"running\" | label_format actor=\"{{ .a1 }}/{{ .n1 }}\", event=`{{ if eq .msg \"Actor state changed\" }}{{ .op }}{{ else if eq .msg \"Restore timing breakdown\" }}restore ({{ .kind }}){{ else }}checkpoint ({{ .kind }}){{ end }}` | line_format \"{{ .actor }}  {{ .event }}\"",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 29,
+    "w": 24,
+    "h": 8
+   },
+   "id": 7,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "row",
+   "title": "Snapshots",
+   "collapsed": false,
+   "panels": [],
+   "gridPos": {
+    "x": 0,
+    "y": 37,
+    "w": 24,
+    "h": 1
+   },
+   "id": 8,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Restore and checkpoint timing",
+   "description": "Restore and checkpoint timing breakdowns from atelet and the workers, snapshot operations and the object storage transfers. A snapshot operation line names only the actor UID, so an actor filter hides it.",
+   "targets": [
+    {
+     "expr": "{namespace=\"$namespace\", container=~\"atelet|objectstore-plugin|worker\"} |~ \"timing breakdown|Snapshot operation finished|zstd (upload|download)\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 38,
+    "w": 24,
+    "h": 10
+   },
+   "id": 9,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "row",
+   "title": "Control plane",
+   "collapsed": false,
+   "panels": [],
+   "gridPos": {
+    "x": 0,
+    "y": 48,
+    "w": 24,
+    "h": 1
+   },
+   "id": 10,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Controller and API server",
+   "description": "ate-controller and ate-api-server, without health checks, successful sign-ins and read calls.",
+   "targets": [
+    {
+     "expr": "{namespace=\"$namespace\", container=~\"ate-controller|ate-api-server\"} != \"Authentication successful\" !~ \"\\\"method\\\":\\\"[^\\\"]*/(List|Get|Watch)[A-Za-z]*\\\"\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 49,
+    "w": 24,
+    "h": 10
+   },
+   "id": 11,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "row",
+   "title": "Router and tunnels",
+   "collapsed": false,
+   "panels": [],
+   "gridPos": {
+    "x": 0,
+    "y": 59,
+    "w": 24,
+    "h": 1
+   },
+   "id": 12,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Router",
+   "description": "atenet-router: requests, resumes and routes, and its proxy access lines.",
+   "targets": [
+    {
+     "expr": "{namespace=\"$namespace\", pod=~\"atenet-router-.*\"} != \"Checking health\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 60,
+    "w": 12,
+    "h": 10
+   },
+   "id": 13,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Tunnels",
+   "description": "Tunnel status: the router's tunnels to actors, and the DNS relay of atunnel in the workers.",
+   "targets": [
+    {
+     "expr": "{namespace=\"$namespace\", container=~\"envoy|worker\"} |~ \"tunnel actor=|dns relay|DNS (listener|socket)\" |~ \"(?i)$search\" !~ \"$otel_noise\"",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 60,
+    "w": 12,
+    "h": 10
+   },
+   "id": 14,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "row",
+   "title": "Egress",
+   "collapsed": false,
+   "panels": [],
+   "gridPos": {
+    "x": 0,
+    "y": 70,
+    "w": 24,
+    "h": 1
+   },
+   "id": 15,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "timeseries",
+   "title": "Egress responses, by code and flags",
+   "description": "Proxy access lines of atenet-egress, by response code and response flags. A flag other than \"-\" explains why the proxy ended a request.",
+   "targets": [
+    {
+     "expr": "sum by (code, flags)(count_over_time({namespace=\"$namespace\", pod=~\"atenet-egress-.*\", container=\"envoy\"} |= \"[egress]\" | regexp \"code=(?P<code>\\\\S+) flags=(?P<flags>\\\\S+)\" [$__auto]))",
+     "legendFormat": "{{code}} {{flags}}",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "fieldConfig": {
+    "defaults": {
+     "unit": "short",
+     "decimals": 0,
+     "custom": {
+      "drawStyle": "bars",
+      "fillOpacity": 80,
+      "lineWidth": 1,
+      "showPoints": "never",
+      "axisSoftMin": 0,
+      "stacking": {
+       "mode": "normal"
+      }
+     },
+     "color": {
+      "mode": "palette-classic"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 71,
+    "w": 12,
+    "h": 10
+   },
+   "id": 16,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Egress",
+   "description": "atenet-egress: request lines with response flags, egress tunnels and denials such as \"credential fetch failed\".",
+   "targets": [
+    {
+     "expr": "{namespace=\"$namespace\", pod=~\"atenet-egress-.*\"} != \"Checking health\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 71,
+    "w": 12,
+    "h": 10
+   },
+   "id": 17,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "row",
+   "title": "Credentials and workers",
+   "collapsed": false,
+   "panels": [],
+   "gridPos": {
+    "x": 0,
+    "y": 81,
+    "w": 24,
+    "h": 1
+   },
+   "id": 18,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "Credential provider",
+   "description": "k8s-credential-provider: credentials that egress resolves for actors.",
+   "targets": [
+    {
+     "expr": "{namespace=\"$namespace\", container=\"k8s-credential-provider\"} |~ \"(?i)$search\" !~ \"$otel_noise\"",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 82,
+    "w": 12,
+    "h": 10
+   },
+   "id": 19,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  },
+  {
+   "type": "logs",
+   "title": "gVisor workers",
+   "description": "The worker containers of the worker pools: runsc steps, restores, checkpoints and wakeup probes.",
+   "targets": [
+    {
+     "expr": "{namespace=\"$namespace\", container=\"worker\"} != \"Sent heartbeat\" != \"GetActiveWorkloadStats\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "refId": "A",
+     "queryType": "range",
+     "datasource": {
+      "type": "loki",
+      "uid": "${datasource}"
+     }
+    }
+   ],
+   "options": {
+    "showTime": true,
+    "wrapLogMessage": true,
+    "prettifyLogMessage": false,
+    "enableLogDetails": true,
+    "dedupStrategy": "none",
+    "sortOrder": "Descending"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 82,
+    "w": 12,
+    "h": 10
+   },
+   "id": 20,
+   "datasource": {
+    "type": "loki",
+    "uid": "${datasource}"
+   }
+  }
+ ]
+}

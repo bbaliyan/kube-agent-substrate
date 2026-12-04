@@ -29,6 +29,9 @@ spec:
 {{- if and .Values.observability.defaultDashboard (not (hasKey $dashboards "agent-substrate.json")) }}
 {{- $_ := set $dashboards "agent-substrate.json" (.Files.Get "files/dashboard.json" | trim) }}
 {{- end }}
+{{- if and .Values.observability.logsDashboard (not (hasKey $dashboards "agent-substrate-logs.json")) }}
+{{- $_ := set $dashboards "agent-substrate-logs.json" (.Files.Get "files/logs-dashboard.json" | trim) }}
+{{- end }}
 {{- range $file, $json := $dashboards }}
 apiVersion: v1
 kind: ConfigMap

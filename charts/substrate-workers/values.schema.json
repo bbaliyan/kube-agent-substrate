@@ -69,6 +69,7 @@
           }
         },
         "defaultDashboard": { "type": "boolean" },
+        "logsDashboard": { "type": "boolean" },
         "dashboards": { "$ref": "#/definitions/stringMap" },
         "dashboardLabel": { "type": "string", "minLength": 1 }
       }

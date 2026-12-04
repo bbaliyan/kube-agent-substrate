@@ -155,6 +155,7 @@ current-context: {{ include "substrate-install.contextName" . }}
 # Upstream issue: agent-substrate/substrate#3597.
 {{- if ne .Values.selinux.type "spc_t" }}
 # Workaround: atelet retries the device plugin registration at ERROR every 5 seconds, with no back-off and no switch.
+# Upstream issue: agent-substrate/substrate#4351.
 {{- end }}
 {{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "patch" (toYaml $merge)))) }}
 {{- end -}}

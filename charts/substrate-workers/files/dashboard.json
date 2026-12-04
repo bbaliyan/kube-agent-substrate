@@ -991,7 +991,7 @@
    "id": 34,
    "type": "timeseries",
    "title": "Resume time, p95, by snapshot kind",
-   "description": "95th percentile of the successful resumes, by snapshot kind. A latest snapshot comes from object storage (cold), a local one is on the node (warm). Dots are sparse when resumes are rare. An estimate from histogram buckets: the upstream buckets end at 5, 10 and 30 seconds, so a cold resume of 12 seconds shows as a value between 10 and 30.",
+   "description": "95th percentile of the successful resumes, by snapshot kind. A latest snapshot comes from object storage (cold), a local one is on the node (warm). Dots are sparse when resumes are rare. An estimate from histogram buckets. Near 10 seconds, the bucket bounds are 5, 10 and 30 seconds. A cold resume of 12 seconds shows between 10 and 30 seconds.",
    "datasource": {
     "type": "prometheus",
     "uid": "${datasource}"
@@ -1097,7 +1097,7 @@
    "id": 35,
    "type": "timeseries",
    "title": "Restore time, p95, by phase and snapshot kind",
-   "description": "95th percentile of each restore phase on the node. The phases overlap, and total is the whole restore. Only a latest snapshot needs the download. An estimate from histogram buckets.",
+   "description": "95th percentile of each restore phase on the node. The phases overlap, and total is the whole restore. Only a latest snapshot needs the download. Failed restores are counted too. An estimate from histogram buckets.",
    "datasource": {
     "type": "prometheus",
     "uid": "${datasource}"
@@ -1108,7 +1108,7 @@
       "type": "prometheus",
       "uid": "${datasource}"
      },
-     "expr": "histogram_quantile(0.95, sum by (le, ate_snapshot_kind, ate_snapshot_phase)(max without (job, endpoint, container, service) (rate(ate_actor_restore_duration_seconds_bucket{ate_template_atespace=~\"$atespace\",ate_snapshot_phase=~\"manifest_fetch|download|worker_restore|total\"}[$__rate_interval])))) > 0",
+     "expr": "histogram_quantile(0.95, sum by (le, ate_snapshot_kind, ate_snapshot_phase)(max without (job, endpoint, container, service) (rate(ate_actor_restore_duration_seconds_bucket{ate_template_atespace=~\"$atespace\",ate_snapshot_kind=~\"latest|local\",ate_snapshot_phase=~\"manifest_fetch|download|worker_restore|total\"}[$__rate_interval])))) > 0",
      "legendFormat": "{{ate_snapshot_kind}}: {{ate_snapshot_phase}}",
      "refId": "A"
     },

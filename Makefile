@@ -109,7 +109,8 @@ image:
 # It then does the same for the storage patch that the chart generates for each
 # ci values file. The backend must appear twice (the plugin sidecar of
 # ate-api-server and of atelet), the GCS default must be gone, and the keys must
-# appear only with the s3-compatible profile. It last renders the Postgres sizing
+# appear only with the s3-compatible profile. The detach delay of the onprem values
+# must reach the atelet args. It last renders the Postgres sizing
 # patch with the default values and with changed values, and applies it to the
 # real postgres manifest with the command that the chart gives the Job (read from
 # helm template, so a drift fails here): the requests, the limits and the volume

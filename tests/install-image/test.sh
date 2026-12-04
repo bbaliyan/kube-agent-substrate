@@ -74,10 +74,10 @@ for case in default changed renamed; do \
     case "$flat" in *"storage: $STORAGE "*) ;; *) echo "storage $STORAGE not found"; exit 1;; esac && \
     echo "postgres sizing $REQ / $LIM, storage $STORAGE: written over the postgres manifest by the command of the Job"' sh $cmd || exit 1; \
 done
-for case in endpoint off renamed; do \
+for case in endpoint off changed; do \
   case $case in \
-    endpoint|renamed) sets="--set otlp.endpoint=http://collector.example.svc:4317";; \
-    off) sets="--set otlp.enabled=false";; \
+    endpoint) sets="--set otlp.endpoint=http://collector.example.svc:4317";; \
+    off|changed) sets="--set otlp.enabled=false";; \
   esac; \
   dir=build/otel-$case; mkdir -p "$dir/patches/27-otel-export" "$dir/otel-build"; \
   helm template r charts/substrate-install -f charts/substrate-install/ci/aws-values.yaml $sets -s templates/configmap.yaml > "$dir/configmap.yaml"; \
@@ -91,10 +91,10 @@ for case in endpoint off renamed; do \
     cp -r /in/patches/. /work/manifests/ate-install/patches/ && \
     cp /in/otel-build/kustomization.yaml /work/manifests/ate-install/otel-build/ && \
     file=/work/manifests/ate-install/ate-otel-config.yaml && \
-    if [ "$CASE" = renamed ]; then \
-      sed -i "s/OTEL_EXPORTER_OTLP_ENDPOINT:/OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:/" "$file" && \
-      if "$@" 2>/dev/null; then echo "the Job command passed although the config has no OTEL_EXPORTER_OTLP_ENDPOINT"; exit 1; fi && \
-      echo "renamed address key: the Job command fails, as it must" && exit 0; \
+    if [ "$CASE" = changed ]; then \
+      sed -i "s|gke-managed-otel|otel-system|" "$file" && \
+      if "$@" 2>/dev/null; then echo "the Job command passed although upstream changed the address"; exit 1; fi && \
+      echo "changed upstream address: the Job command fails, as it must" && exit 0; \
     fi && \
     "$@" && \
     test "$(grep -c "^kind: ConfigMap$" "$file")" -eq 1 && \

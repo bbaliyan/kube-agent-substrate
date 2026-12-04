@@ -229,7 +229,7 @@ Every control plane component reads the ConfigMap `ate-otel-config` with `envFro
 
 Without the address, the OTLP relay of `atelet` and the Envoy tracing of `atenet-router` stay off too. The log records stay on stdout, as they do upstream.
 
-`ate-setup` applies `ate-otel-config.yaml` on its own as well as in the base kustomization. The `patch-otel` step therefore builds that file with the patch `27-otel-export` and writes it back. The step fails if the file has no `OTEL_EXPORTER_OTLP_ENDPOINT`. `make test-image` runs this step on the real release file.
+`ate-setup` applies `ate-otel-config.yaml` on its own as well as in the base kustomization. The `patch-otel` step therefore builds that file with the patch `27-otel-export` and writes it back. The step fails if a new release changes the upstream address, so that the patch is reviewed again. `make test-image` runs this step on the real release file.
 
 Do not use `config.otlpEndpoint` for this. `ate-setup` applies it after each install and then restarts the whole control plane. The render fails if you set it together with the `otlp` values.
 

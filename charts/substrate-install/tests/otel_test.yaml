@@ -32,7 +32,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["patch-27-otel-export"]
-          pattern: 'op: replace\n\s+path: /data/OTEL_EXPORTER_OTLP_ENDPOINT\n\s+value: http://collector.example.svc:4317\n\s+target:\n\s+kind: ConfigMap\n\s+name: ate-otel-config'
+          pattern: 'op: test\n\s+path: /data/OTEL_EXPORTER_OTLP_ENDPOINT\n\s+value: http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317\n\s+target:\n\s+kind: ConfigMap\n\s+name: ate-otel-config\n[\s\S]*data:\n\s+OTEL_EXPORTER_OTLP_ENDPOINT: http://collector.example.svc:4317'
         template: templates/configmap.yaml
       - notMatchRegex:
           path: data["patch-27-otel-export"]
@@ -45,7 +45,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["patch-27-otel-export"]
-          pattern: 'op: remove\n\s+path: /data/OTEL_EXPORTER_OTLP_ENDPOINT'
+          pattern: 'op: test\n\s+path: /data/OTEL_EXPORTER_OTLP_ENDPOINT\n\s+value: http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317\n\s+- op: remove\n\s+path: /data/OTEL_EXPORTER_OTLP_ENDPOINT'
         template: templates/configmap.yaml
       - matchRegex:
           path: data["patch-27-otel-export"]

@@ -114,7 +114,7 @@ image:
 # helm template, so a drift fails here): the requests, the limits and the volume
 # claim must show the numbers. With no StatefulSet named postgres, it must fail.
 # It then applies the OTLP patch to the real ate-otel-config.yaml in the same way, with
-# an endpoint and with the export off. Without the address key, it must fail.
+# an endpoint and with the export off. If upstream changes the address, it must fail.
 # Needs helm and awk on the host.
 test-image: image
 	IMAGE="$(IMAGE)" bash tests/install-image/test.sh

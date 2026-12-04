@@ -169,7 +169,7 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{- if or (not .Values.otlp.enabled) (trim .Values.otlp.endpoint) -}}true{{- end -}}
 {{- end -}}
 
-{{- /* The OTLP patch: a Component for the ate-otel-config ConfigMap, which every control plane component reads with envFrom and atecontroller copies to the worker pods. With an endpoint, it replaces the collector address. With otlp.enabled false, it removes the address, which also stops the OTLP relay of atelet and the tracing of Envoy in atenet-router, and it selects no OTLP exporter: the control plane serves its metrics for a Prometheus scrape only. The merge patch has no target, so kustomize fails the build if no ConfigMap named ate-otel-config exists. The replace or remove operation fails it if upstream renames the address key. */ -}}
+{{- /* The OTLP patch: a Component for the ate-otel-config ConfigMap, which every control plane component reads with envFrom and atecontroller copies to the worker pods. With an endpoint, it replaces the collector address. With otlp.enabled false, it removes the address, which also stops the OTLP relay of atelet and the tracing of Envoy in atenet-router, and it selects no OTLP exporter: the control plane serves its metrics for a Prometheus scrape only. The merge patch has no target, so kustomize fails the build if no ConfigMap named ate-otel-config exists. The test operation fails it if upstream changes the address, so a release that fixes the default gets this patch reviewed again. A replace or remove of a missing key does not fail in kustomize. */ -}}
 {{- define "substrate-install.otelPatch" -}}
 {{- $o := .Values.otlp -}}
 {{- $endpoint := trim $o.endpoint -}}
@@ -181,10 +181,10 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{- end -}}
 {{- $key := "/data/OTEL_EXPORTER_OTLP_ENDPOINT" -}}
 {{- $target := dict "kind" "ConfigMap" "name" "ate-otel-config" -}}
-{{- $guard := list (dict "op" "replace" "path" $key "value" $endpoint) -}}
+{{- $guard := list (dict "op" "test" "path" $key "value" "http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317") -}}
 {{- $data := dict "OTEL_EXPORTER_OTLP_ENDPOINT" $endpoint -}}
 {{- if not $o.enabled -}}
-{{- $guard = list (dict "op" "remove" "path" $key) -}}
+{{- $guard = append $guard (dict "op" "remove" "path" $key) -}}
 {{- $data = dict "OTEL_TRACES_EXPORTER" "none" "OTEL_LOGS_EXPORTER" "none" "OTEL_METRICS_EXPORTER" "prometheus" "ATE_WORKER_OTEL_TRACES_EXPORTER" "none" "ATE_WORKER_OTEL_LOGS_EXPORTER" "none" "ATE_WORKER_OTEL_METRICS_EXPORTER" "none" -}}
 {{- end -}}
 {{- $merge := dict "apiVersion" "v1" "kind" "ConfigMap" "metadata" (dict "name" "ate-otel-config" "namespace" "ate-system") "data" $data -}}

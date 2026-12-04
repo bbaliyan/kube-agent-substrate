@@ -988,6 +988,218 @@
    }
   },
   {
+   "id": 34,
+   "type": "timeseries",
+   "title": "Resume time, p95, by snapshot kind",
+   "description": "95th percentile of the successful resumes, by snapshot kind. A latest snapshot comes from object storage (cold), a local one is on the node (warm). Dots are sparse when resumes are rare. An estimate from histogram buckets: the upstream buckets end at 5, 10 and 30 seconds, so a cold resume of 12 seconds shows as a value between 10 and 30.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${datasource}"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${datasource}"
+     },
+     "expr": "histogram_quantile(0.95, sum by (le, ate_snapshot_kind)(max without (job, endpoint, container, service) (rate(ate_actor_lifecycle_operation_duration_seconds_bucket{ate_template_atespace=~\"$atespace\",ate_actor_operation_name=\"resume\",error_type=\"\",ate_snapshot_kind=~\"latest|local\"}[$__rate_interval])))) > 0",
+     "legendFormat": "{{ate_snapshot_kind}}",
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${datasource}"
+     },
+     "expr": "vector(10)",
+     "legendFormat": "Typical webhook timeout, 10 seconds",
+     "refId": "B"
+    }
+   ],
+   "gridPos": {
+    "x": 0,
+    "y": 41,
+    "w": 12,
+    "h": 10
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "fillOpacity": 10,
+      "lineWidth": 2,
+      "showPoints": "always",
+      "pointSize": 5,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "stacking": {
+       "mode": "none"
+      }
+     },
+     "color": {
+      "mode": "palette-classic"
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Typical webhook timeout, 10 seconds"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "red"
+        }
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          10,
+          10
+         ]
+        }
+       },
+       {
+        "id": "custom.lineWidth",
+        "value": 1
+       },
+       {
+        "id": "custom.fillOpacity",
+        "value": 0
+       },
+       {
+        "id": "custom.showPoints",
+        "value": "never"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "interval": "1m"
+  },
+  {
+   "id": 35,
+   "type": "timeseries",
+   "title": "Restore time, p95, by phase and snapshot kind",
+   "description": "95th percentile of each restore phase on the node. The phases overlap, and total is the whole restore. Only a latest snapshot needs the download. An estimate from histogram buckets.",
+   "datasource": {
+    "type": "prometheus",
+    "uid": "${datasource}"
+   },
+   "targets": [
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${datasource}"
+     },
+     "expr": "histogram_quantile(0.95, sum by (le, ate_snapshot_kind, ate_snapshot_phase)(max without (job, endpoint, container, service) (rate(ate_actor_restore_duration_seconds_bucket{ate_template_atespace=~\"$atespace\",ate_snapshot_phase=~\"manifest_fetch|download|worker_restore|total\"}[$__rate_interval])))) > 0",
+     "legendFormat": "{{ate_snapshot_kind}}: {{ate_snapshot_phase}}",
+     "refId": "A"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "${datasource}"
+     },
+     "expr": "vector(10)",
+     "legendFormat": "Typical webhook timeout, 10 seconds",
+     "refId": "B"
+    }
+   ],
+   "gridPos": {
+    "x": 12,
+    "y": 41,
+    "w": 12,
+    "h": 10
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "custom": {
+      "drawStyle": "line",
+      "fillOpacity": 10,
+      "lineWidth": 2,
+      "showPoints": "always",
+      "pointSize": 5,
+      "spanNulls": false,
+      "axisSoftMin": 0,
+      "stacking": {
+       "mode": "none"
+      }
+     },
+     "color": {
+      "mode": "palette-classic"
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Typical webhook timeout, 10 seconds"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "red"
+        }
+       },
+       {
+        "id": "custom.lineStyle",
+        "value": {
+         "fill": "dash",
+         "dash": [
+          10,
+          10
+         ]
+        }
+       },
+       {
+        "id": "custom.lineWidth",
+        "value": 1
+       },
+       {
+        "id": "custom.fillOpacity",
+        "value": 0
+       },
+       {
+        "id": "custom.showPoints",
+        "value": "never"
+       }
+      ]
+     }
+    ]
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom"
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "desc"
+    }
+   },
+   "interval": "1m"
+  },
+  {
    "id": 18,
    "type": "table",
    "title": "Restore time, by phase",
@@ -1036,7 +1248,7 @@
    ],
    "gridPos": {
     "x": 0,
-    "y": 41,
+    "y": 51,
     "w": 12,
     "h": 10
    },
@@ -1137,7 +1349,7 @@
    ],
    "gridPos": {
     "x": 12,
-    "y": 41,
+    "y": 51,
     "w": 12,
     "h": 10
    },
@@ -1214,7 +1426,7 @@
    ],
    "gridPos": {
     "x": 0,
-    "y": 51,
+    "y": 61,
     "w": 8,
     "h": 10
    },
@@ -1269,7 +1481,7 @@
    ],
    "gridPos": {
     "x": 8,
-    "y": 51,
+    "y": 61,
     "w": 8,
     "h": 10
    },
@@ -1329,7 +1541,7 @@
    ],
    "gridPos": {
     "x": 16,
-    "y": 51,
+    "y": 61,
     "w": 8,
     "h": 10
    },
@@ -1373,7 +1585,7 @@
    "panels": [],
    "gridPos": {
     "x": 0,
-    "y": 61,
+    "y": 71,
     "w": 24,
     "h": 1
    }
@@ -1400,7 +1612,7 @@
    ],
    "gridPos": {
     "x": 0,
-    "y": 62,
+    "y": 72,
     "w": 8,
     "h": 10
    },
@@ -1488,7 +1700,7 @@
    ],
    "gridPos": {
     "x": 8,
-    "y": 62,
+    "y": 72,
     "w": 11,
     "h": 10
    },
@@ -1562,7 +1774,7 @@
    ],
    "gridPos": {
     "x": 19,
-    "y": 62,
+    "y": 72,
     "w": 5,
     "h": 10
    },
@@ -1608,7 +1820,7 @@
    "panels": [],
    "gridPos": {
     "x": 0,
-    "y": 72,
+    "y": 82,
     "w": 24,
     "h": 1
    }
@@ -1635,7 +1847,7 @@
    ],
    "gridPos": {
     "x": 0,
-    "y": 73,
+    "y": 83,
     "w": 12,
     "h": 10
    },
@@ -1694,7 +1906,7 @@
    ],
    "gridPos": {
     "x": 12,
-    "y": 73,
+    "y": 83,
     "w": 12,
     "h": 10
    },
@@ -1740,7 +1952,7 @@
    "panels": [],
    "gridPos": {
     "x": 0,
-    "y": 83,
+    "y": 93,
     "w": 24,
     "h": 1
    }
@@ -1767,7 +1979,7 @@
    ],
    "gridPos": {
     "x": 0,
-    "y": 84,
+    "y": 94,
     "w": 8,
     "h": 10
    },
@@ -1825,7 +2037,7 @@
    ],
    "gridPos": {
     "x": 8,
-    "y": 84,
+    "y": 94,
     "w": 8,
     "h": 10
    },
@@ -1886,7 +2098,7 @@
    ],
    "gridPos": {
     "x": 16,
-    "y": 84,
+    "y": 94,
     "w": 8,
     "h": 10
    },

@@ -30,9 +30,15 @@
      "type": "loki",
      "uid": "${datasource}"
     },
-    "query": "label_values({container=\"atelet\"}, namespace)",
+    "query": "label_values({container=~\"atelet|worker\"}, namespace)",
     "refresh": 2,
-    "description": "The namespace of the Substrate control plane: where atelet runs."
+    "multi": true,
+    "includeAll": true,
+    "current": {
+     "text": "All",
+     "value": "$__all"
+    },
+    "description": "The namespaces of the control plane and of the worker pools."
    },
    {
     "name": "component",
@@ -42,7 +48,7 @@
      "type": "loki",
      "uid": "${datasource}"
     },
-    "query": "label_values({namespace=\"$namespace\"}, container)",
+    "query": "label_values({namespace=~\"$namespace\"}, container)",
     "refresh": 2,
     "includeAll": true,
     "multi": true,
@@ -83,7 +89,7 @@
      "text": "",
      "value": ""
     },
-    "description": "Text or a regular expression to find in a log line. Case does not matter."
+    "description": "A regular expression to find in a log line. Case does not matter. Escape a quote or a backslash with a backslash."
    },
    {
     "name": "level",
@@ -117,16 +123,16 @@
     "name": "otel_noise",
     "label": "OTel export noise",
     "type": "custom",
-    "query": "Hide : exporter export timeout,Show : ^$",
+    "query": "Hide : exporter export timeout|produced zero addresses,Show : ^$",
     "current": {
      "text": "Hide",
-     "value": "exporter export timeout"
+     "value": "exporter export timeout|produced zero addresses"
     },
     "description": "Hide the lines about telemetry that could not be exported. It applies to every log panel.",
     "options": [
      {
       "text": "Hide",
-      "value": "exporter export timeout",
+      "value": "exporter export timeout|produced zero addresses",
       "selected": true
      },
      {
@@ -162,7 +168,7 @@
    "description": "Log lines of each container in a step. The actor filters do not apply here.",
    "targets": [
     {
-     "expr": "sum by (container)(count_over_time({namespace=\"$namespace\", container=~\"$component\"} |~ \"(?i)$search\" !~ \"$otel_noise\" [$__auto]))",
+     "expr": "sum by (container)(count_over_time({namespace=~\"$namespace\", container=~\"$component\"} |~ \"(?i)$search\" !~ \"$otel_noise\" [$__auto]))",
      "legendFormat": "{{container}}",
      "refId": "A",
      "queryType": "range",
@@ -220,7 +226,7 @@
    "description": "Log lines at the levels you select, in a step. The actor filters do not apply here.",
    "targets": [
     {
-     "expr": "sum by (container)(count_over_time({namespace=\"$namespace\", container=~\"$component\"} |~ \"\\\"level\\\":\\\"(${level:pipe})\\\"\" |~ \"(?i)$search\" !~ \"$otel_noise\" [$__auto]))",
+     "expr": "sum by (container)(count_over_time({namespace=~\"$namespace\", container=~\"$component\"} |~ \"\\\"level\\\":\\\"(${level:pipe})\\\"\" |~ \"(?i)$search\" !~ \"$otel_noise\" [$__auto]))",
      "legendFormat": "{{container}}",
      "refId": "A",
      "queryType": "range",
@@ -275,10 +281,10 @@
   {
    "type": "logs",
    "title": "Errors",
-   "description": "JSON log lines at the levels you select, from the selected components. Use the OTel export noise toggle to show or hide the lines about telemetry that could not be exported, such as \"name resolver error: produced zero addresses\".",
+   "description": "JSON log lines at the levels you select, from the selected components. The OTel export noise toggle hides the lines about telemetry that could not be exported. An example is \"name resolver error: produced zero addresses\".",
    "targets": [
     {
-     "expr": "{namespace=\"$namespace\", container=~\"$component\"} |~ \"\\\"level\\\":\\\"(${level:pipe})\\\"\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "expr": "{namespace=~\"$namespace\", container=~\"$component\"} |~ \"\\\"level\\\":\\\"(${level:pipe})\\\"\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
      "refId": "A",
      "queryType": "range",
      "datasource": {
@@ -330,7 +336,7 @@
    "description": "Resume, suspend, create and delete from the API server, and restore and checkpoint from atelet, for each actor. A cell is a step that has the event. The snapshot kind is in brackets.",
    "targets": [
     {
-     "expr": "sum by (actor, event)(count_over_time({namespace=\"$namespace\", container=~\"ate-api-server|atelet\"} |~ \"Actor state changed|Restore timing breakdown|Checkpoint timing breakdown\" | json msg, a1=\"[\\\"ate.atespace\\\"]\", n1=\"[\\\"ate.actor.name\\\"]\", op=\"[\\\"ate.actor.operation.name\\\"]\", st=\"[\\\"ate.actor.state\\\"]\", kind=\"[\\\"ate.snapshot.kind\\\"]\" | __error__=\"\" | a1=~\"$atespace\" | n1=~\"$actor\" | st!~\".+ing\" or st=\"running\" | label_format actor=\"{{ .a1 }}/{{ .n1 }}\", event=`{{ if eq .msg \"Actor state changed\" }}{{ .op }}{{ else if eq .msg \"Restore timing breakdown\" }}restore ({{ .kind }}){{ else }}checkpoint ({{ .kind }}){{ end }}` [$__auto]))",
+     "expr": "sum by (actor, event)(count_over_time({namespace=~\"$namespace\", container=~\"ate-api-server|atelet\"} |~ \"Actor state changed|Restore timing breakdown|Checkpoint timing breakdown\" | json msg, a1=\"[\\\"ate.atespace\\\"]\", n1=\"[\\\"ate.actor.name\\\"]\", op=\"[\\\"ate.actor.operation.name\\\"]\", st=\"[\\\"ate.actor.state\\\"]\", kind=\"[\\\"ate.snapshot.kind\\\"]\" | __error__=\"\" | a1=~\"$atespace\" | n1=~\"$actor\" | st!~\".+ing\" or st=\"running\" | label_format actor=\"{{ .a1 }}/{{ .n1 }}\", event=`{{ if eq .msg \"Actor state changed\" }}{{ .op }}{{ else if eq .msg \"Restore timing breakdown\" }}restore ({{ .kind }}){{ else }}checkpoint ({{ .kind }}){{ end }}` [$__auto]))",
      "legendFormat": "{{actor}} {{event}}",
      "refId": "A",
      "queryType": "range",
@@ -384,7 +390,7 @@
    "description": "The same events as lines, newest first.",
    "targets": [
     {
-     "expr": "{namespace=\"$namespace\", container=~\"ate-api-server|atelet\"} |~ \"Actor state changed|Restore timing breakdown|Checkpoint timing breakdown\" | json msg, a1=\"[\\\"ate.atespace\\\"]\", n1=\"[\\\"ate.actor.name\\\"]\", op=\"[\\\"ate.actor.operation.name\\\"]\", st=\"[\\\"ate.actor.state\\\"]\", kind=\"[\\\"ate.snapshot.kind\\\"]\" | __error__=\"\" | a1=~\"$atespace\" | n1=~\"$actor\" | st!~\".+ing\" or st=\"running\" | label_format actor=\"{{ .a1 }}/{{ .n1 }}\", event=`{{ if eq .msg \"Actor state changed\" }}{{ .op }}{{ else if eq .msg \"Restore timing breakdown\" }}restore ({{ .kind }}){{ else }}checkpoint ({{ .kind }}){{ end }}` | line_format \"{{ .actor }}  {{ .event }}\"",
+     "expr": "{namespace=~\"$namespace\", container=~\"ate-api-server|atelet\"} |~ \"Actor state changed|Restore timing breakdown|Checkpoint timing breakdown\" | json msg, a1=\"[\\\"ate.atespace\\\"]\", n1=\"[\\\"ate.actor.name\\\"]\", op=\"[\\\"ate.actor.operation.name\\\"]\", st=\"[\\\"ate.actor.state\\\"]\", kind=\"[\\\"ate.snapshot.kind\\\"]\" | __error__=\"\" | a1=~\"$atespace\" | n1=~\"$actor\" | st!~\".+ing\" or st=\"running\" | label_format actor=\"{{ .a1 }}/{{ .n1 }}\", event=`{{ if eq .msg \"Actor state changed\" }}{{ .op }}{{ else if eq .msg \"Restore timing breakdown\" }}restore ({{ .kind }}){{ else }}checkpoint ({{ .kind }}){{ end }}` | line_format \"{{ .actor }}  {{ .event }}\"",
      "refId": "A",
      "queryType": "range",
      "datasource": {
@@ -436,7 +442,7 @@
    "description": "Restore and checkpoint timing breakdowns from atelet and the workers, snapshot operations and the object storage transfers. A snapshot operation line names only the actor UID, so an actor filter hides it.",
    "targets": [
     {
-     "expr": "{namespace=\"$namespace\", container=~\"atelet|objectstore-plugin|worker\"} |~ \"timing breakdown|Snapshot operation finished|zstd (upload|download)\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "expr": "{namespace=~\"$namespace\", container=~\"atelet|objectstore-plugin|worker\"} |~ \"timing breakdown|Snapshot operation finished|zstd (upload|download)\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
      "refId": "A",
      "queryType": "range",
      "datasource": {
@@ -485,10 +491,10 @@
   {
    "type": "logs",
    "title": "Controller and API server",
-   "description": "ate-controller and ate-api-server, without health checks, successful sign-ins and read calls.",
+   "description": "ate-controller and ate-api-server, without successful sign-ins and read calls.",
    "targets": [
     {
-     "expr": "{namespace=\"$namespace\", container=~\"ate-controller|ate-api-server\"} != \"Authentication successful\" !~ \"\\\"method\\\":\\\"[^\\\"]*/(List|Get|Watch)[A-Za-z]*\\\"\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "expr": "{namespace=~\"$namespace\", container=~\"ate-controller|ate-api-server\"} != \"Authentication successful\" !~ \"\\\"method\\\":\\\"[^\\\"]*/(List|Get|Watch)[A-Za-z]*\\\"\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
      "refId": "A",
      "queryType": "range",
      "datasource": {
@@ -540,7 +546,7 @@
    "description": "atenet-router: requests, resumes and routes, and its proxy access lines.",
    "targets": [
     {
-     "expr": "{namespace=\"$namespace\", pod=~\"atenet-router-.*\"} != \"Checking health\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "expr": "{namespace=~\"$namespace\", pod=~\"atenet-router-.*\"} != \"Checking health\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
      "refId": "A",
      "queryType": "range",
      "datasource": {
@@ -575,7 +581,7 @@
    "description": "Tunnel status: the router's tunnels to actors, and the DNS relay of atunnel in the workers.",
    "targets": [
     {
-     "expr": "{namespace=\"$namespace\", container=~\"envoy|worker\"} |~ \"tunnel actor=|dns relay|DNS (listener|socket)\" |~ \"(?i)$search\" !~ \"$otel_noise\"",
+     "expr": "{namespace=~\"$namespace\", container=~\"envoy|worker\"} |~ \"tunnel actor=|dns relay|DNS (listener|socket)\" |~ \"(?i)$search\" !~ \"$otel_noise\"",
      "refId": "A",
      "queryType": "range",
      "datasource": {
@@ -627,7 +633,7 @@
    "description": "Proxy access lines of atenet-egress, by response code and response flags. A flag other than \"-\" explains why the proxy ended a request.",
    "targets": [
     {
-     "expr": "sum by (code, flags)(count_over_time({namespace=\"$namespace\", pod=~\"atenet-egress-.*\", container=\"envoy\"} |= \"[egress]\" | regexp \"code=(?P<code>\\\\S+) flags=(?P<flags>\\\\S+)\" [$__auto]))",
+     "expr": "sum by (code, flags)(count_over_time({namespace=~\"$namespace\", pod=~\"atenet-egress-.*\", container=\"envoy\"} |= \"[egress]\" | regexp \"code=(?P<code>\\\\S+) flags=(?P<flags>\\\\S+)\" | code!=\"\" [$__auto]))",
      "legendFormat": "{{code}} {{flags}}",
      "refId": "A",
      "queryType": "range",
@@ -685,7 +691,7 @@
    "description": "atenet-egress: request lines with response flags, egress tunnels and denials such as \"credential fetch failed\".",
    "targets": [
     {
-     "expr": "{namespace=\"$namespace\", pod=~\"atenet-egress-.*\"} != \"Checking health\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "expr": "{namespace=~\"$namespace\", pod=~\"atenet-egress-.*\"} != \"Checking health\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
      "refId": "A",
      "queryType": "range",
      "datasource": {
@@ -737,7 +743,7 @@
    "description": "k8s-credential-provider: credentials that egress resolves for actors.",
    "targets": [
     {
-     "expr": "{namespace=\"$namespace\", container=\"k8s-credential-provider\"} |~ \"(?i)$search\" !~ \"$otel_noise\"",
+     "expr": "{namespace=~\"$namespace\", container=\"k8s-credential-provider\"} |~ \"(?i)$search\" !~ \"$otel_noise\"",
      "refId": "A",
      "queryType": "range",
      "datasource": {
@@ -772,7 +778,7 @@
    "description": "The worker containers of the worker pools: runsc steps, restores, checkpoints and wakeup probes.",
    "targets": [
     {
-     "expr": "{namespace=\"$namespace\", container=\"worker\"} != \"Sent heartbeat\" != \"GetActiveWorkloadStats\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
+     "expr": "{namespace=~\"$namespace\", container=\"worker\"} != \"Sent heartbeat\" != \"GetActiveWorkloadStats\" |~ \"(?i)$search\" !~ \"$otel_noise\" | json a1=\"[\\\"ate.atespace\\\"]\", a2=\"actor.atespace\", n1=\"[\\\"ate.actor.name\\\"]\", n2=\"actor.name\" | label_format atespace=\"{{ or .a1 .a2 }}\", actor_name=\"{{ or .n1 .n2 }}\" | atespace=~\"$atespace\" | actor_name=~\"$actor\" | drop a1, a2, n1, n2, __error__, __error_details__",
      "refId": "A",
      "queryType": "range",
      "datasource": {

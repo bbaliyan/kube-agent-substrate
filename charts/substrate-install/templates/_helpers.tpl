@@ -219,9 +219,13 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "target" $target "patch" (toYaml $guard)) (dict "patch" (toYaml $merge)))) }}
 {{- end -}}
 
-{{- /* The OTLP restart patch: a Component of the base kustomization that puts a hash of the otlp values on the pod templates of the components that read ate-otel-config with envFrom. A pod reads envFrom only at start, so without the hash a change of the otlp values reaches a running cluster only when each pod restarts by chance. The merge patches have no target, so kustomize fails the build if upstream renames one of them. atenet-egress also reads the ConfigMap, but ate-setup applies it on its own and rolls it on each install. The worker pods take the settings from ate-controller when they are made, so a running worker keeps the old ones until it is made again. */ -}}
+{{- /* The OTLP restart patch: a Component of the base kustomization that puts a hash of the otlp values on the pod templates of the components that read ate-otel-config with envFrom. A pod reads envFrom only at start, so without the hash a change of the otlp values reaches a running cluster only when each pod restarts by chance. The merge patches have no target, so kustomize fails the build if upstream renames one of them. atenet-egress also reads the ConfigMap, but ate-setup applies it on its own, so patch 29-otel-restart-egress carries its hash. ate-controller writes the settings into the worker Deployments, so they roll when it restarts. */ -}}
+{{- define "substrate-install.otelHash" -}}
+{{- dict "enabled" .Values.otlp.enabled "endpoint" (trim .Values.otlp.endpoint) | toJson | sha256sum -}}
+{{- end -}}
+
 {{- define "substrate-install.otelRestartPatch" -}}
-{{- $hash := dict "enabled" .Values.otlp.enabled "endpoint" (trim .Values.otlp.endpoint) | toJson | sha256sum -}}
+{{- $hash := include "substrate-install.otelHash" . -}}
 {{- $patches := list -}}
 {{- range list (list "Deployment" "ate-api-server") (list "Deployment" "ate-controller") (list "Deployment" "atenet-router") (list "DaemonSet" "atelet") -}}
 {{- $merge := dict "apiVersion" "apps/v1" "kind" (index . 0) "metadata" (dict "name" (index . 1) "namespace" "ate-system") "spec" (dict "template" (dict "metadata" (dict "annotations" (dict "substrate-install/otel-sha256" $hash)))) -}}
@@ -229,6 +233,18 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{- end -}}
 # Generated from the otlp values. Do not edit.
 {{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" $patches) }}
+{{- end -}}
+
+{{- /* The same hash for atenet-egress, which the Job builds on its own (see egressBuild). */ -}}
+{{- define "substrate-install.otelRestartEgressPatch" -}}
+{{- $merge := dict "apiVersion" "apps/v1" "kind" "Deployment" "metadata" (dict "name" "atenet-egress" "namespace" "ate-system") "spec" (dict "template" (dict "metadata" (dict "annotations" (dict "substrate-install/otel-sha256" (include "substrate-install.otelHash" .))))) -}}
+# Generated from the otlp values. Do not edit.
+{{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "patch" (toYaml $merge)))) }}
+{{- end -}}
+
+{{- /* True when the Job builds the egress manifest: for the CA, the OTLP hash, or both. */ -}}
+{{- define "substrate-install.egressBuilt" -}}
+{{- if or (trim .Values.egress.trustedCaPem) (include "substrate-install.otelChanged" .) -}}true{{- end -}}
 {{- end -}}
 
 {{- /* The kustomization that applies the OTLP patch to the OTLP ConfigMap. The Job builds it over that manifest. */ -}}
@@ -264,6 +280,7 @@ components:
 {{- if include "substrate-install.otelChanged" . -}}
 {{- $_ = set $files "27-otel-export" (include "substrate-install.otelPatch" .) -}}
 {{- $_ = set $files "28-otel-restart" (include "substrate-install.otelRestartPatch" .) -}}
+{{- $_ = set $files "29-otel-restart-egress" (include "substrate-install.otelRestartEgressPatch" .) -}}
 {{- end -}}
 {{- toJson $files -}}
 {{- end -}}
@@ -283,19 +300,24 @@ components:
   - ../patches/30-postgres-sizing
 {{- end -}}
 
-{{- /* The kustomization that applies the egress CA patch to the egress manifest. The Job builds it over a copy of that manifest (see the job). */ -}}
+{{- /* The kustomization that applies the egress patches to the egress manifest: the CA and the OTLP hash. The Job builds it over a copy of that manifest (see the job). */ -}}
 {{- define "substrate-install.egressBuild" -}}
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../egress-input.yaml
 components:
+{{- if (trim .Values.egress.trustedCaPem) }}
   - ../patches/26-egress-trusted-ca
+{{- end }}
+{{- if include "substrate-install.otelChanged" . }}
+  - ../patches/29-otel-restart-egress
+{{- end }}
 {{- end -}}
 
 {{- /* The patches for the base kustomization. The Postgres, egress CA and OTLP patches are not among them: ate-setup applies each of those manifests on its own, so the Job builds each one over its file. */ -}}
 {{- define "substrate-install.basePatchNames" -}}
-{{- toJson (without (include "substrate-install.patchNames" . | fromJsonArray) "30-postgres-sizing" "26-egress-trusted-ca" "27-otel-export") -}}
+{{- toJson (without (include "substrate-install.patchNames" . | fromJsonArray) "30-postgres-sizing" "26-egress-trusted-ca" "27-otel-export" "29-otel-restart-egress") -}}
 {{- end -}}
 
 {{- /* Everything the Job reads from the config map, as JSON. */ -}}
@@ -304,7 +326,7 @@ components:
 {{- range $name, $content := include "substrate-install.patchFiles" . | fromJson -}}
 {{- $_ := set $data (printf "patch-%s" $name) $content -}}
 {{- end -}}
-{{- if (trim .Values.egress.trustedCaPem) -}}
+{{- if include "substrate-install.egressBuilt" . -}}
 {{- $_ := set $data "egress-build" (include "substrate-install.egressBuild" .) -}}
 {{- end -}}
 {{- if include "substrate-install.otelChanged" . -}}

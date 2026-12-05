@@ -158,3 +158,44 @@ tests:
       - notMatchRegex:
           path: data["patch-28-otel-restart"]
           pattern: 'bd4b242bf0038a4085216ff507cd422a58040364a3794333d6446e766961ffaf'
+
+  - it: puts the hash on the egress gateway in its own build, with no CA
+    set:
+      otlp.enabled: false
+    asserts:
+      - matchRegex:
+          path: data["patch-29-otel-restart-egress"]
+          pattern: 'name: atenet-egress[\s\S]*substrate-install/otel-sha256: [0-9a-f]{64}'
+        template: templates/configmap.yaml
+      - matchRegex:
+          path: data["egress-build"]
+          pattern: 'components:\n\s+- \.\./patches/29-otel-restart-egress$'
+        template: templates/configmap.yaml
+      - equal:
+          path: spec.template.spec.initContainers[4].name
+          value: patch-egress
+        template: templates/job.yaml
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[4].command[2]
+          pattern: 'ca-certificates.crt" "\$dir/atenet-egress.yaml" \|\|'
+        template: templates/job.yaml
+
+  - it: builds the CA and the OTLP hash into the egress gateway together
+    set:
+      otlp.enabled: false
+      egress.trustedCaPem: |
+        -----BEGIN CERTIFICATE-----
+        MIIB
+        -----END CERTIFICATE-----
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["egress-build"]
+          pattern: '- \.\./patches/26-egress-trusted-ca\n\s+- \.\./patches/29-otel-restart-egress'
+
+  - it: has no egress build with the defaults
+    template: templates/job.yaml
+    asserts:
+      - notMatchRegex:
+          path: spec.template.spec.initContainers[-1].name
+          pattern: patch-egress

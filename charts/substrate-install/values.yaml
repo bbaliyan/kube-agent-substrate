@@ -87,6 +87,16 @@ selinux:
 egress:
   trustedCaPem: ""
 
+# The OTLP export of the control plane and the workers. Upstream sends it to a collector address that exists only on
+# GKE, so on other clusters each component logs "name resolver error: produced zero addresses". Leave both values
+# at the default to keep the upstream address.
+# endpoint: the OTLP gRPC collector, plain http://, for example http://otel-collector.monitoring.svc:4317.
+# enabled: false turns the OTLP export off. The metrics stay on the /metrics endpoints for a Prometheus scrape.
+# Do not set config.otlpEndpoint as well: ate-setup applies that value after the install and restarts the control plane.
+otlp:
+  enabled: true
+  endpoint: ""
+
 atelet:
   # How long a suspended actor keeps its latest snapshot on the node. Until then, a resume restores from the local
   # files. After it, atelet deletes them, and a resume downloads the snapshot from object storage first. That cold

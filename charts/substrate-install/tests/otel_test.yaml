@@ -1,0 +1,126 @@
+suite: substrate-install OTLP export
+templates:
+  - templates/configmap.yaml
+  - templates/job.yaml
+values:
+  - ../ci/aws-values.yaml
+tests:
+  - it: keeps the upstream OTLP config by default
+    asserts:
+      - notExists:
+          path: data["patch-27-otel-export"]
+        template: templates/configmap.yaml
+      - notExists:
+          path: data["otel-build"]
+        template: templates/configmap.yaml
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 3
+        template: templates/job.yaml
+
+  - it: treats an endpoint of only whitespace as no endpoint
+    set:
+      otlp.endpoint: "  "
+    asserts:
+      - notExists:
+          path: data["patch-27-otel-export"]
+        template: templates/configmap.yaml
+
+  - it: replaces the collector address with the endpoint
+    set:
+      otlp.endpoint: http://collector.example.svc:4317
+    asserts:
+      - matchRegex:
+          path: data["patch-27-otel-export"]
+          pattern: 'op: test\n\s+path: /data/OTEL_EXPORTER_OTLP_ENDPOINT\n\s+value: http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317\n\s+target:\n\s+kind: ConfigMap\n\s+name: ate-otel-config\n[\s\S]*data:\n\s+OTEL_EXPORTER_OTLP_ENDPOINT: http://collector.example.svc:4317'
+        template: templates/configmap.yaml
+      - notMatchRegex:
+          path: data["patch-27-otel-export"]
+          pattern: 'EXPORTER: none'
+        template: templates/configmap.yaml
+
+  - it: removes the collector address and selects no OTLP exporter when disabled
+    set:
+      otlp.enabled: false
+    asserts:
+      - matchRegex:
+          path: data["patch-27-otel-export"]
+          pattern: 'op: test\n\s+path: /data/OTEL_EXPORTER_OTLP_ENDPOINT\n\s+value: http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317\n\s+- op: remove\n\s+path: /data/OTEL_EXPORTER_OTLP_ENDPOINT'
+        template: templates/configmap.yaml
+      - matchRegex:
+          path: data["patch-27-otel-export"]
+          pattern: 'ATE_WORKER_OTEL_LOGS_EXPORTER: none\n\s+ATE_WORKER_OTEL_METRICS_EXPORTER: none\n\s+ATE_WORKER_OTEL_TRACES_EXPORTER: none\n\s+OTEL_LOGS_EXPORTER: none\n\s+OTEL_METRICS_EXPORTER: prometheus\n\s+OTEL_TRACES_EXPORTER: none'
+        template: templates/configmap.yaml
+      - notMatchRegex:
+          path: data["patch-27-otel-export"]
+          pattern: 'OTEL_EXPORTER_OTLP_ENDPOINT:'
+        template: templates/configmap.yaml
+
+  - it: builds the patch over the OTLP manifest, not in the base kustomization
+    set:
+      otlp.enabled: false
+    asserts:
+      - matchRegex:
+          path: data["otel-build"]
+          pattern: '- \.\./ate-otel-config\.yaml[\s\S]*- \.\./patches/27-otel-export'
+        template: templates/configmap.yaml
+      - equal:
+          path: spec.template.spec.initContainers[1].command
+          value:
+            - kustomize
+            - edit
+            - add
+            - component
+            - ../patches/10-atelet-no-credential-provider
+            - ../patches/20-storage-profile
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.initContainers[3].name
+          value: patch-otel
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.initContainers[3].command
+          value:
+            - kustomize
+            - build
+            - --load-restrictor
+            - LoadRestrictionsNone
+            - /work/manifests/ate-install/otel-build
+            - -o
+            - /work/manifests/ate-install/ate-otel-config.yaml
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.volumes[0].name
+          value: otel-build
+        template: templates/job.yaml
+      - equal:
+          path: spec.template.spec.volumes[0].configMap.items
+          value:
+            - {key: otel-build, path: kustomization.yaml}
+        template: templates/job.yaml
+
+  - it: refuses an endpoint with TLS, which the relay of atelet cannot use
+    set:
+      otlp.endpoint: https://collector.example.svc:4317
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'otlp.endpoint'
+
+  - it: fails when an endpoint is set and the export is off
+    set:
+      otlp.enabled: false
+      otlp.endpoint: http://collector.example.svc:4317
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'otlp.endpoint is set but otlp.enabled is false'
+
+  - it: fails when config.otlpEndpoint is set as well
+    set:
+      otlp.endpoint: http://collector.example.svc:4317
+      config.otlpEndpoint: http://other.example.svc:4317
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: 'config.otlpEndpoint and the otlp values both change'

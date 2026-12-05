@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the steps of the install Job inside the install image, against the real release checkout:
-# the credential provider patches, the storage patch of each ci values file, and the Postgres sizing
-# patch (see the comment of the target test-image in the Makefile). A script, because the cases need
+# the credential provider patches, the storage patch of each ci values file, the Postgres sizing
+# patch and the OTLP patch (see the comment of the target test-image in the Makefile). A script, because the cases need
 # loops and files that a Makefile recipe cannot hold readably.
 # Usage: IMAGE=substrate-install:local tests/install-image/test.sh   (needs docker, helm and awk on the host)
 set -euo pipefail
@@ -75,4 +75,39 @@ for case in default changed renamed; do \
     case "$flat" in *"requests: $REQ limits: $LIM"*|*"limits: $LIM requests: $REQ"*) ;; *) echo "postgres sizing $REQ / $LIM not found"; exit 1;; esac && \
     case "$flat" in *"storage: $STORAGE "*) ;; *) echo "storage $STORAGE not found"; exit 1;; esac && \
     echo "postgres sizing $REQ / $LIM, storage $STORAGE: written over the postgres manifest by the command of the Job"' sh $cmd || exit 1; \
+done
+for case in endpoint off changed-endpoint changed-off; do \
+  case $case in \
+    endpoint|changed-endpoint) sets="--set otlp.endpoint=http://collector.example.svc:4317";; \
+    off|changed-off) sets="--set otlp.enabled=false";; \
+  esac; \
+  dir=build/otel-$case; mkdir -p "$dir/patches/27-otel-export" "$dir/otel-build"; \
+  helm template r charts/substrate-install -f charts/substrate-install/ci/aws-values.yaml $sets -s templates/configmap.yaml > "$dir/configmap.yaml"; \
+  awk '/^  patch-27-otel-export: /{f=1;next} f&&/^    /{sub(/^    /,"");print;next} f{exit}' "$dir/configmap.yaml" > "$dir/patches/27-otel-export/kustomization.yaml"; \
+  awk '/^  otel-build: /{f=1;next} f&&/^    /{sub(/^    /,"");print;next} f{exit}' "$dir/configmap.yaml" > "$dir/otel-build/kustomization.yaml"; \
+  cmd=$(helm template r charts/substrate-install -f charts/substrate-install/ci/aws-values.yaml $sets -s templates/job.yaml | awk '/name: patch-otel/{f=1} f&&/command:/{c=1;next} c&&/^ +- /{sub(/^ +- /,"");print;next} c{exit}'); \
+  test -n "$cmd" || { echo "no patch-otel command in the Job"; exit 1; }; \
+  docker run --rm --user 0 --entrypoint sh -e CASE=$case -v "$root/$dir:/in:ro" "$image" -euc '\
+    mkdir /work && cp -a /opt/substrate/. /work/ && \
+    mkdir /work/manifests/ate-install/patches /work/manifests/ate-install/otel-build && \
+    cp -r /in/patches/. /work/manifests/ate-install/patches/ && \
+    cp /in/otel-build/kustomization.yaml /work/manifests/ate-install/otel-build/ && \
+    file=/work/manifests/ate-install/ate-otel-config.yaml && \
+    if [ "${CASE#changed-}" != "$CASE" ]; then \
+      sed -i "s|gke-managed-otel|otel-system|" "$file" && \
+      if "$@" 2>/dev/null; then echo "the Job command passed although upstream changed the address"; exit 1; fi && \
+      echo "changed upstream address, $CASE: the Job command fails, as it must" && exit 0; \
+    fi && \
+    "$@" && \
+    test "$(grep -c "^kind: ConfigMap$" "$file")" -eq 1 && \
+    test "$(grep -c "name: ate-otel-config$" "$file")" -eq 1 && \
+    test "$(grep -c "gke-managed-otel" "$file" || true)" -eq 0 && \
+    if [ "$CASE" = endpoint ]; then \
+      grep -q "OTEL_EXPORTER_OTLP_ENDPOINT: http://collector.example.svc:4317$" "$file"; \
+    else \
+      test "$(grep -c "OTEL_EXPORTER_OTLP_ENDPOINT" "$file" || true)" -eq 0 && \
+      test "$(grep -c "EXPORTER: none$" "$file")" -eq 5 && \
+      grep -q "OTEL_METRICS_EXPORTER: prometheus$" "$file"; \
+    fi && \
+    echo "otlp $CASE: written over ate-otel-config.yaml by the command of the Job"' sh $cmd || exit 1; \
 done

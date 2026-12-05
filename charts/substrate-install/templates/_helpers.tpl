@@ -189,6 +189,46 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "target" $target "patch" (toYaml $guard)) (dict "patch" (toYaml $merge)))) }}
 {{- end -}}
 
+{{- /* True when the otlp values change the OTLP export of upstream. */ -}}
+{{- define "substrate-install.otelChanged" -}}
+{{- if or (not .Values.otlp.enabled) (trim .Values.otlp.endpoint) -}}true{{- end -}}
+{{- end -}}
+
+{{- /* The OTLP patch: a Component for the ate-otel-config ConfigMap, which every control plane component reads with envFrom and atecontroller copies to the worker pods. With an endpoint, it replaces the collector address. With otlp.enabled false, it removes the address, which also stops the OTLP relay of atelet and the tracing of Envoy in atenet-router, and it selects no OTLP exporter: the control plane serves its metrics for a Prometheus scrape only. The merge patch has no target, so kustomize fails the build if no ConfigMap named ate-otel-config exists. The test operation fails it if upstream changes the address, so a release that fixes the default gets this patch reviewed again. A replace or remove of a missing key does not fail in kustomize. */ -}}
+{{- define "substrate-install.otelPatch" -}}
+{{- $o := .Values.otlp -}}
+{{- $endpoint := trim $o.endpoint -}}
+{{- if and (not $o.enabled) $endpoint -}}
+{{- fail "otlp.endpoint is set but otlp.enabled is false: set one of them" -}}
+{{- end -}}
+{{- if dig "otlpEndpoint" "" .Values.config -}}
+{{- fail "config.otlpEndpoint and the otlp values both change the OTLP export: use otlp.endpoint. ate-setup applies config.otlpEndpoint after the install and restarts the control plane on each run." -}}
+{{- end -}}
+{{- $key := "/data/OTEL_EXPORTER_OTLP_ENDPOINT" -}}
+{{- $target := dict "kind" "ConfigMap" "name" "ate-otel-config" -}}
+{{- $guard := list (dict "op" "test" "path" $key "value" "http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317") -}}
+{{- $data := dict "OTEL_EXPORTER_OTLP_ENDPOINT" $endpoint -}}
+{{- if not $o.enabled -}}
+{{- $guard = append $guard (dict "op" "remove" "path" $key) -}}
+{{- $data = dict "OTEL_TRACES_EXPORTER" "none" "OTEL_LOGS_EXPORTER" "none" "OTEL_METRICS_EXPORTER" "prometheus" "ATE_WORKER_OTEL_TRACES_EXPORTER" "none" "ATE_WORKER_OTEL_LOGS_EXPORTER" "none" "ATE_WORKER_OTEL_METRICS_EXPORTER" "none" -}}
+{{- end -}}
+{{- $merge := dict "apiVersion" "v1" "kind" "ConfigMap" "metadata" (dict "name" "ate-otel-config" "namespace" "ate-system") "data" $data -}}
+# Generated from the otlp values. Do not edit.
+# Workaround: upstream sends OTLP to a collector address that exists only on GKE.
+# Upstream issue: agent-substrate/substrate#1258.
+{{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "target" $target "patch" (toYaml $guard)) (dict "patch" (toYaml $merge)))) }}
+{{- end -}}
+
+{{- /* The kustomization that applies the OTLP patch to the OTLP ConfigMap. The Job builds it over that manifest. */ -}}
+{{- define "substrate-install.otelBuild" -}}
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../ate-otel-config.yaml
+components:
+  - ../patches/27-otel-export
+{{- end -}}
+
 {{- /* The name of the Bundle and of the config map that trust-manager makes from it. */ -}}
 {{- define "substrate-install.egressCaName" -}}egress-ca-bundle{{- end -}}
 
@@ -208,6 +248,9 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{- end -}}
 {{- if (trim .Values.egress.trustedCaPem) -}}
 {{- $_ = set $files "26-egress-trusted-ca" (include "substrate-install.egressCaPatch" .) -}}
+{{- end -}}
+{{- if include "substrate-install.otelChanged" . -}}
+{{- $_ = set $files "27-otel-export" (include "substrate-install.otelPatch" .) -}}
 {{- end -}}
 {{- toJson $files -}}
 {{- end -}}
@@ -237,9 +280,9 @@ components:
   - ../patches/26-egress-trusted-ca
 {{- end -}}
 
-{{- /* The patches for the base kustomization. The Postgres patch and the egress CA patch are not among them: base holds neither manifest, and the Job builds each one on its own. */ -}}
+{{- /* The patches for the base kustomization. The Postgres, egress CA and OTLP patches are not among them: ate-setup applies each of those manifests on its own, so the Job builds each one over its file. */ -}}
 {{- define "substrate-install.basePatchNames" -}}
-{{- toJson (without (include "substrate-install.patchNames" . | fromJsonArray) "30-postgres-sizing" "26-egress-trusted-ca") -}}
+{{- toJson (without (include "substrate-install.patchNames" . | fromJsonArray) "30-postgres-sizing" "26-egress-trusted-ca" "27-otel-export") -}}
 {{- end -}}
 
 {{- /* Everything the Job reads from the config map, as JSON. */ -}}
@@ -250,6 +293,9 @@ components:
 {{- end -}}
 {{- if (trim .Values.egress.trustedCaPem) -}}
 {{- $_ := set $data "egress-build" (include "substrate-install.egressBuild" .) -}}
+{{- end -}}
+{{- if include "substrate-install.otelChanged" . -}}
+{{- $_ := set $data "otel-build" (include "substrate-install.otelBuild" .) -}}
 {{- end -}}
 {{- toJson $data -}}
 {{- end -}}

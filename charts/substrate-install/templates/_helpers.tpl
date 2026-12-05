@@ -215,6 +215,7 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{- $merge := dict "apiVersion" "v1" "kind" "ConfigMap" "metadata" (dict "name" "ate-otel-config" "namespace" "ate-system") "data" $data -}}
 # Generated from the otlp values. Do not edit.
 # Workaround: upstream sends OTLP to a collector address that exists only on GKE.
+# Upstream issue: agent-substrate/substrate#1258.
 {{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "target" $target "patch" (toYaml $guard)) (dict "patch" (toYaml $merge)))) }}
 {{- end -}}
 

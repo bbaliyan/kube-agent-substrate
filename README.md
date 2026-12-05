@@ -238,7 +238,7 @@ Every control plane component reads the ConfigMap `ate-otel-config` with `envFro
 | Values | Result |
 |---|---|
 | Default | The upstream address stays. |
-| `otlp.endpoint` set | Traces and metrics go to that OTLP gRPC collector, for example `http://otel-collector.monitoring.svc:4317`. |
+| `otlp.endpoint` set | Traces and metrics go to that OTLP gRPC collector, for example `http://otel-collector.monitoring.svc:4317`. The address must start with `http://`: the `atelet` relay refuses `https`, and the schema refuses an address without a scheme. |
 | `otlp.enabled: false` | No OTLP export. The control plane serves its metrics on `/metrics` only, for a Prometheus scrape. The worker pods export nothing. |
 
 `otlp.enabled: false` removes the collector address and sets these keys:
@@ -504,6 +504,7 @@ Each workaround, the upstream issue behind it, and what to remove when the issue
 | Patch `20-storage-profile` | The default backend is GCS, and the settings repeat in each container | #3668, #2378 | The patch |
 | Placeholders for `gcp.projectID` and `storage.transferGSAName`, and `context` | `ate-setup` treats a cluster that is not kind as GCS | #3651 (not verified) | The placeholders |
 | Patch `25-atelet-selinux` and the worker admission policy | The pods run as `container_t` and cannot write `/var/lib/ate` | #3597 | Both `selinux` switches |
+| Patch `27-otel-export` and the `patch-otel` step | The default OTLP address exists only on GKE, and `config.otlpEndpoint` cannot turn the export off | #1258 | The patch, the step and the `otlp` values |
 | Patch `30-postgres-sizing` and the `patch-postgres` step | Upstream hardcodes the Postgres sizing | #3167, #3168 | The patch, the step and the `postgres` values |
 | Patch `26-egress-trusted-ca` and the trust-manager Bundle | The egress gateway reads one fixed CA file, so it trusts the public roots only | #2684, #3648 | The patch, the Bundle and `egress.trustedCaPem` |
 | The stub `PodMonitoring` CRD | The manifests hold a `PodMonitoring` object, and `ate-setup` stops without the CRD | #2589 | The stub |

@@ -34,7 +34,11 @@ case "$verb $kind" in
   "get atespace") [ ! -e "$s/deny-atespace" ] || { echo "rpc error: code = PermissionDenied desc = lacks can_get_atespace" >&2; exit 1; }
     [ -e "$s/atespaces/$name" ] || missing; echo '{}' ;;
   "create atespace") echo "create atespace $name" >>"$s/calls"; touch "$s/atespaces/$name" ;;
-  "get actor-template") [ -e "$s/templates/$name" ] || missing; echo '{}' ;;
+  "get actor-template") [ -e "$s/templates/$name" ] || missing
+    # The status of the golden snapshot: built (the default), still building, or failed for good.
+    if [ -e "$s/golden-failed" ]; then echo '{"status":{"goldenSnapshotStatus":{"errorMessage":"WarmupFailed: probe timed out"}}}'
+    elif [ -e "$s/golden-pending" ]; then echo '{}'
+    else echo '{"status":{"goldenSnapshotStatus":{"goldenTag":{"atespace":"apps","name":"golden"}}}}'; fi ;;
   "get actor-templates") { ls "$s/templates" || true; } | jq -R '{metadata:{name:.}}' | jq -s '{actorTemplates:.}' ;;
   "create actor-template")
     # The server forbids a snapshot location unless the client sends the preview flag.
@@ -45,6 +49,12 @@ case "$verb $kind" in
     # The server answers Aborted once while it is busy with the template.
     if [ -e "$s/abort-delete" ]; then rm "$s/abort-delete"; echo "rpc error: code = Aborted desc = another operation is in progress" >&2; exit 1; fi
     echo "delete actor-template $name" >>"$s/calls"; rm -f "$s/templates/$name" ;;
+  "get actors")
+    for f in "$s/actors"/*; do
+      [ -e "$f" ] || continue
+      read -r t _ <"$f" || true
+      jq -n --arg n "${f##*/}" --arg t "${t:-}" '{metadata:{name:$n},actorTemplate:{name:$t}}'
+    done | jq -s '{actors:.}' ;;
   "get actor") [ -e "$s/actors/$name" ] || missing
     read -r t st <"$s/actors/$name"
     jq -n --arg t "$t" --arg st "$st" '{actorTemplate:{name:$t},status:{state:$st}}' ;;
@@ -290,6 +300,49 @@ create actor $long ${long:0:52}-cccccccccc
 delete actor-template ${long:0:52}-eeeeeeeeee
 " "a delete that the server answers with Aborted is tried again"
 
+# A template-only entry: its template and the golden snapshot, and no actor and no egress policy.
+template_only() {
+  configure "$1" two
+  printf 'web apps web-%s egress-two template
+' "$1" >"$work/plan"
+  rm -f "$work/actors/web/egress-policy.json"
+}
+rm -rf "$work/state"/{actors,templates,policies}/*
+touch "$work/state/atespaces/apps"
+template_only "$t1"
+pass "template only, new"
+expect_calls "create actor-template web-$t1
+" "a template-only entry creates its template, and no actor and no egress policy"
+pass "template only, rerun"
+expect_calls "" "a rerun of a template-only entry changes nothing"
+
+template_only "$t2"
+touch "$work/state/golden-pending"
+if run; then echo "FAIL: the Job did not wait for the golden snapshot" >&2; exit 1; fi
+grep -q "Timed out after 1 seconds: golden snapshot of template apps/web-$t2" "$work/out"
+expect_calls "create actor-template web-$t2
+" "a new template waits for its golden snapshot and keeps the older template"
+rm "$work/state/golden-pending"
+
+# Another client created an actor from the older template, so that template stays.
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/session-1"
+pass "template only, older template in use"
+expect_calls "" "an older template that an actor uses stays"
+grep -q "Keep old template apps/web-$t1" "$work/out"
+rm "$work/state/actors/session-1"
+pass "template only, older template free"
+expect_calls "delete actor-template web-$t1
+" "an older template that no actor uses is deleted"
+
+template_only "$t1"
+touch "$work/state/golden-failed"
+if run; then echo "FAIL: a failed golden snapshot did not fail the Job" >&2; exit 1; fi
+grep -q "FAILED: the golden snapshot of apps/web-$t1 failed: WarmupFailed" "$work/out"
+expect_calls "create actor-template web-$t1
+" "a failed golden snapshot fails the Job with its error"
+rm "$work/state/golden-failed"
+rm -rf "$work/state"/{actors,templates,policies}/*
+
 # Access bindings: the Job grants a role to a member and changes nothing when the member has it.
 : >"$work/plan"
 member=user:system:serviceaccount:pr-agent:substrate-idle-suspend
@@ -420,3 +473,13 @@ if run_unregister; then echo "FAIL: a denied atespace read did not fail the hook
 grep -q "Waiting up to" "$work/out" && grep -q "Last error: .*PermissionDenied" "$work/out"
 echo "ok: a stuck hook logs the wait and the last error"
 rm "$work/state/deny-global" "$work/state/deny-atespace"
+
+# Unregister of a template-only entry: there is no actor, so the hook deletes the template and the atespace.
+printf 'web apps web-%s egress-two template
+' "$t1" >"$work/plan"
+rm -rf "$work/state"/{actors,templates}/*
+touch "$work/state/atespaces/apps" "$work/state/templates/web-$t1"
+run_unregister || { cat "$work/out"; echo "FAIL: unregister of a template-only entry failed" >&2; exit 1; }
+expect_calls "delete actor-template web-$t1
+delete atespace apps
+" "unregister of a template-only entry deletes its template and the empty atespace, and no actor"

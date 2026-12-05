@@ -334,8 +334,11 @@ The chart renders one ConfigMap for each actor, with the ActorTemplate and the e
 | `egress` | no | Rules with `protocol` (`http`, `https` or `tlsPassthrough`), `hostnames`, `ports` and an optional `credential` |
 | `egressTrustBundle` | no | Mounts the egress gateway CA (see below) |
 | `warm` | no | If `true`, the registration Job resumes the actor when it is suspended. Default `false`. See below. |
+| `templateOnly` | no | If `true`, the entry defines a template and no actor. Default `false`. See below. |
 
 `snapshotStorageLocation` is the snapshot location of every template. The default is `objectstore://substrate-snapshots`. The examples and the integration test use `s3://<bucket>/<prefix>`, and only that form is verified. `actors` defaults to an empty list.
+
+An entry with `templateOnly: true` is for a client that creates its own actors from the template, for example one actor for each user session. The registration Job registers the template and waits for its golden snapshot. It creates no actor and no egress policy, so the entry must have no `egress` rules and cannot be `warm`. The template name is the same as for an actor with the same fields. The client reads the name from the `template-name` key of the ConfigMap `<name>-actor`.
 
 An `https` egress rule ends TLS at the egress gateway, so the application must trust the gateway CA. Set `egressTrustBundle: true`. The chart then mounts the gateway CA and the public roots in one file, `/run/ate/egress-trust-bundle/trust-bundle.pem`. Point the application at the file, for example with `SSL_CERT_FILE`. Python `requests` reads `REQUESTS_CA_BUNDLE`.
 
@@ -361,7 +364,7 @@ Then install the chart with the same values file as the actor release, and set `
 | `substrate.namespace` | `ate-system` | The namespace of `ate-api-server` |
 | `image.digest` | all zeros | Digest of the registration image. The all-zero digest never pulls. |
 | `accessBindings` | `[]` | Roles to grant. Each entry has `atespace`, `role` (`viewer` or `editor`) and `members`. The Job adds the members to the access policy of the atespace. It removes nobody, so a revoke is a manual `kubectl ate update access-policy`. A member has the prefix `user:`. |
-| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role, so the chart binds the Job as owner of the atespaces of its actors. `accessBindings` still rejects `owner`. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
+| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role, so the chart binds the Job as owner of the atespaces of its actors. `accessBindings` still rejects `owner`. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
 | `waitSeconds` | `900` | How long the Job waits for `ate-api-server` and for the actor ConfigMaps |
 | `backoffLimit`, `activeDeadlineSeconds` | `2`, `1800` | Retries and time limit of the Job |
 | `ttlSecondsAfterFinished` | `86400` | Time before a finished Job is deleted |
@@ -382,9 +385,15 @@ Then install the chart with the same values file as the actor release, and set `
 10. If an actor has `warm: true` and is suspended, it resumes the actor.
 11. If an actor was busy, the Job fails and names the actor.
 
+For a template-only entry, the Job does these steps instead of steps 3 to 10:
+
+1. It creates the atespace and the template if they are missing.
+2. It waits until the server has built the golden snapshot of the template. If the build failed, the Job fails and shows the error.
+3. It deletes the older templates of the entry that no actor uses. An actor that another client created keeps its template, and the log names each template that stays.
+
 A webhook sender gives up after about 10 seconds, and the first start of an actor can take longer. A warm actor has started before the first request, so the router answers inside its park window. The actor stays running until something suspends it. If another chart suspends idle actors (the chart `substrate-idle-suspend` in kube-ai-agents does), the Job resumes a warm actor on each sync, so the actor is running after a deploy and is suspended again after its idle time.
 
-A template is immutable, so its name carries a hash of the actor fields that make the template and the snapshot location. `warm` and `egress` are not part of it. A change to the image, command, environment, resources, worker selector or probe gives a new template. A change to the egress rules does not: the policy changes in place. `make test-contract` fails if the two charts compute different names.
+A template is immutable, so its name carries a hash of the actor fields that make the template and the snapshot location. `warm`, `templateOnly` and `egress` are not part of it. A change to the image, command, environment, resources, worker selector or probe gives a new template. A change to the egress rules does not: the policy changes in place. `make test-contract` fails if the two charts compute different names.
 
 If an actor was busy, suspend it and sync again. The default values set Argo CD hook annotations, so Argo CD runs the Job on every sync. The Kubernetes TTL controller deletes a finished Job after `ttlSecondsAfterFinished` (default 86400 seconds).
 

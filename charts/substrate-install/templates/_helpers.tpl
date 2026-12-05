@@ -219,6 +219,18 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" (list (dict "target" $target "patch" (toYaml $guard)) (dict "patch" (toYaml $merge)))) }}
 {{- end -}}
 
+{{- /* The OTLP restart patch: a Component of the base kustomization that puts a hash of the otlp values on the pod templates of the components that read ate-otel-config with envFrom. A pod reads envFrom only at start, so without the hash a change of the otlp values reaches a running cluster only when each pod restarts by chance. The merge patches have no target, so kustomize fails the build if upstream renames one of them. atenet-egress also reads the ConfigMap, but ate-setup applies it on its own and rolls it on each install. The worker pods take the settings from ate-controller when they are made, so a running worker keeps the old ones until it is made again. */ -}}
+{{- define "substrate-install.otelRestartPatch" -}}
+{{- $hash := dict "enabled" .Values.otlp.enabled "endpoint" (trim .Values.otlp.endpoint) | toJson | sha256sum -}}
+{{- $patches := list -}}
+{{- range list (list "Deployment" "ate-api-server") (list "Deployment" "ate-controller") (list "Deployment" "atenet-router") (list "DaemonSet" "atelet") -}}
+{{- $merge := dict "apiVersion" "apps/v1" "kind" (index . 0) "metadata" (dict "name" (index . 1) "namespace" "ate-system") "spec" (dict "template" (dict "metadata" (dict "annotations" (dict "substrate-install/otel-sha256" $hash)))) -}}
+{{- $patches = append $patches (dict "patch" (toYaml $merge)) -}}
+{{- end -}}
+# Generated from the otlp values. Do not edit.
+{{ toYaml (dict "apiVersion" "kustomize.config.k8s.io/v1alpha1" "kind" "Component" "patches" $patches) }}
+{{- end -}}
+
 {{- /* The kustomization that applies the OTLP patch to the OTLP ConfigMap. The Job builds it over that manifest. */ -}}
 {{- define "substrate-install.otelBuild" -}}
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -251,6 +263,7 @@ components:
 {{- end -}}
 {{- if include "substrate-install.otelChanged" . -}}
 {{- $_ = set $files "27-otel-export" (include "substrate-install.otelPatch" .) -}}
+{{- $_ = set $files "28-otel-restart" (include "substrate-install.otelRestartPatch" .) -}}
 {{- end -}}
 {{- toJson $files -}}
 {{- end -}}

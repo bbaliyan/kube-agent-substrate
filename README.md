@@ -138,6 +138,7 @@ A patch is a kustomize `Component`. The chart applies the patches in the order o
 | `25-atelet-selinux` | Generated from `selinux` | If `selinux.enabled` is `true`. |
 | `26-egress-trusted-ca` | Generated from `egress` | If `egress.trustedCaPem` is set. |
 | `27-otel-export` | Generated from `otlp` | If `otlp.endpoint` is set or `otlp.enabled` is `false`. |
+| `28-otel-restart` | Generated from `otlp` | With `27-otel-export`. |
 | `30-postgres-sizing` | Generated from `postgres` | Always. |
 
 To add a static patch, add a directory with a `kustomization.yaml` to `charts/substrate-install/patches/`. Start the name with a number. Each patch holds `test` operations, so the install stops if a new upstream release moves the field that the patch changes.
@@ -250,6 +251,8 @@ Every control plane component reads the ConfigMap `ate-otel-config` with `envFro
 Without the address, the OTLP relay of `atelet` and the Envoy tracing of `atenet-router` stay off too. The components still write their own logs to stdout. The records of actor events are not written anywhere, as with the upstream default.
 
 `ate-setup` applies `ate-otel-config.yaml` on its own as well as in the base kustomization. The `patch-otel` step therefore builds that file with the patch `27-otel-export` and writes it back. The step fails if a new release changes the upstream address, so that the patch is reviewed again. `make test-image` runs this step on the real release file.
+
+A pod reads `ate-otel-config` only when it starts. The patch `28-otel-restart` therefore puts a hash of the `otlp` values on the pod templates of `ate-api-server`, `ate-controller`, `atenet-router` and `atelet`. A change of the `otlp` values changes the hash, and those pods restart with a rolling update. `ate-setup` already rolls `atenet-egress` on each install. A worker pod takes the settings from `ate-controller` when it is made, so a running worker keeps the old settings until it is made again.
 
 The agentgateway dataplane (`config.atenet.dataplane: agentgateway`) has its own collector address, which these values do not change. The default dataplane, `envoy`, reads the ConfigMap.
 
@@ -504,7 +507,7 @@ Each workaround, the upstream issue behind it, and what to remove when the issue
 | Patch `20-storage-profile` | The default backend is GCS, and the settings repeat in each container | #3668, #2378 | The patch |
 | Placeholders for `gcp.projectID` and `storage.transferGSAName`, and `context` | `ate-setup` treats a cluster that is not kind as GCS | #3651 (not verified) | The placeholders |
 | Patch `25-atelet-selinux` and the worker admission policy | The pods run as `container_t` and cannot write `/var/lib/ate` | #3597 | Both `selinux` switches |
-| Patch `27-otel-export` and the `patch-otel` step | The default OTLP address exists only on GKE, and `config.otlpEndpoint` cannot turn the export off | #1258 | The patch, the step and the `otlp` values |
+| Patches `27-otel-export` and `28-otel-restart`, and the `patch-otel` step | The default OTLP address exists only on GKE, and `config.otlpEndpoint` cannot turn the export off | #1258 | The patches, the step and the `otlp` values |
 | Patch `30-postgres-sizing` and the `patch-postgres` step | Upstream hardcodes the Postgres sizing | #3167, #3168 | The patch, the step and the `postgres` values |
 | Patch `26-egress-trusted-ca` and the trust-manager Bundle | The egress gateway reads one fixed CA file, so it trusts the public roots only | #2684, #3648 | The patch, the Bundle and `egress.trustedCaPem` |
 | The stub `PodMonitoring` CRD | The manifests hold a `PodMonitoring` object, and `ate-setup` stops without the CRD | #2589 | The stub |

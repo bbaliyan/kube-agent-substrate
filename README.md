@@ -261,7 +261,6 @@ The endpoint must start with `http://`. The OTLP relay of `atelet` and the Envoy
 
 Do not use `config.otlpEndpoint` for this. `ate-setup` applies it after each install and then restarts the whole control plane. The render fails if you set it together with the `otlp` values.
 
-
 ## Run workers
 
 The `substrate-workers` chart renders one WorkerPool in the release namespace. The worker image is the gVisor `ateworker` image of the Substrate release, pinned by tag and digest. The tag must match the control plane release.

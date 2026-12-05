@@ -196,6 +196,6 @@ tests:
   - it: has no egress build with the defaults
     template: templates/job.yaml
     asserts:
-      - notMatchRegex:
+      - equal:
           path: spec.template.spec.initContainers[-1].name
-          pattern: patch-egress
+          value: patch-postgres

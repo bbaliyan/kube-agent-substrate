@@ -100,6 +100,7 @@ The `substrate-install` chart runs one Job that installs the release in `substra
 | `env` | `[]` | Environment of `ate-setup`. Use a `secretKeyRef` for secrets, such as `ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING`. |
 | `postgres.*` | upstream numbers | Size of the bundled Postgres (see [Postgres sizing](#postgres-sizing)). |
 | `selinux.*` | off | SELinux type of the `atelet` pods (see [SELinux](#selinux)). |
+| `atelet.snapshotDetachDelay` | `""` | How long a suspended actor keeps its snapshot on the node (see [Snapshot detach delay](#snapshot-detach-delay)). |
 | `egress.trustedCaPem` | `""` | A private CA for the egress gateway (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)). |
 | `otlp.endpoint`, `otlp.enabled` | `""`, `true` | Where the OTLP telemetry goes, or no OTLP export (see [OTLP export](#otlp-export)). |
 | `createNamespace` | `true` | Renders the namespace `ate-system` with the `privileged` Pod Security level. Set it to `false` if you create the namespace yourself. |
@@ -132,6 +133,7 @@ A patch is a kustomize `Component`. The chart applies the patches in the order o
 | Patch | Source | When |
 |---|---|---|
 | `10-atelet-no-credential-provider` | `charts/substrate-install/patches/` | Always. It removes the image credential provider flags and mounts of `atelet`. |
+| `15-atelet-snapshot-detach-delay` | Generated from `atelet` | If `atelet.snapshotDetachDelay` is set. |
 | `20-storage-profile` | Generated from `storage` | Always. |
 | `25-atelet-selinux` | Generated from `selinux` | If `selinux.enabled` is `true`. |
 | `26-egress-trusted-ca` | Generated from `egress` | If `egress.trustedCaPem` is set. |
@@ -195,7 +197,25 @@ On nodes that enforce SELinux, such as the RHEL family, the `atelet` and worker 
 
 With a type other than `spc_t`, a missing level fails the render. Without a fixed level, each container of the `atelet` pod gets its own MCS categories, and the object-store plugin cannot read the pod files.
 
-Known limit of `container_engine_t`: the policy denies `atelet` the connection to the kubelet socket. The node then offers no `ate.dev/kvm` resource. The gVisor class does not need it. This limit was seen in the manual run, and no check verifies it.
+Known limit of `container_engine_t`: the policy denies `atelet` the connection to the kubelet socket. The node then offers no `ate.dev/kvm` resource. The gVisor class does not need it. This limit was seen in the manual run, and no check verifies it. With a type other than `spc_t`, patch `25-atelet-selinux` removes the kubelet device plugin directory from `atelet`. `atelet` then logs one line and skips the device plugin. Without this, on a node with `/dev/kvm`, it logs a failed registration every 5 seconds. A confined type always turns off the device plugin, also with a policy that allows the kubelet socket. Upstream issue: agent-substrate/substrate#4351.
+
+### Snapshot detach delay
+
+When an actor is suspended, `atelet` keeps its latest snapshot on the node. A resume within the detach delay restores from these local files. After the delay, `atelet` deletes them, and a resume downloads the snapshot from object storage first. This cold restore can take several seconds. It can be longer than a caller waits, such as a webhook with a fixed timeout of 10 seconds.
+
+`atelet.snapshotDetachDelay` sets the `--snapshot-detach-delay` flag of `atelet`. Empty keeps the upstream default of 30 minutes.
+
+| Longer delay | Shorter delay |
+|---|---|
+| More resumes are fast, from the local files. | More resumes are cold restores. |
+| Each suspended actor holds its snapshot on the node disk (`/var/lib/ate`) for longer. | The node disk is freed sooner. |
+| The actor stays on its node for longer. | The actor can resume on any node sooner. |
+
+The delay does not change how safe a snapshot is. `atelet` uploads it to object storage after `--snapshot-upload-delay` (5 minutes by default) in either case. If an actor resumes on a node that has no room for it, the control plane detaches that one actor early and restores it on another node. The node does not free its disk on its own, so a full node can make a resume fail.
+
+Size the node disk for the snapshots of all the actors that are suspended within the delay. Use whole minutes or hours with up to 5 digits, such as `90m` or `24h`. The value must be 5 minutes or more, because `atelet` refuses a detach delay that is shorter than its upload delay. A lower value fails the render.
+
+The patch changes the pod template of `atelet`, so a change of the value restarts the `atelet` pods.
 
 ### Trust a private CA on the egress gateway
 
@@ -289,12 +309,13 @@ A new policy takes a few seconds to become active, and it does not change a pod 
 
 ### Observability
 
-Set `observability.enabled` to `true` to render a Prometheus Operator `PodMonitor` for each entry in `observability.components`, a ConfigMap with the dashboard of the chart, and a ConfigMap for each dashboard in `observability.dashboards`. It is off by default, so a cluster without the Prometheus Operator can install the chart.
+Set `observability.enabled` to `true` to render a Prometheus Operator `PodMonitor` for each entry in `observability.components`, a ConfigMap for each dashboard of the chart, and a ConfigMap for each dashboard in `observability.dashboards`. It is off by default, so a cluster without the Prometheus Operator can install the chart.
 
 - Set `observability.podMonitorLabels` to the labels that your Prometheus selects.
 - Each series carries the label `app` of its pod, for example `app="atenet-router"`.
 - The PodMonitors select the control plane, not the pool. Turn observability on in one release only.
-- The dashboard of the chart, **Agent Substrate**, shows the workers, the actor lifecycle, the snapshots, the router and the API. It needs the `app` label that these PodMonitors add. The counts over a long time range are sampled more coarsely, so they can be a few percent low. At 30 days, one measured count was 4 percent low. After a gap in the data, a query compares a counter with its latest value of the 7 days before, or of 1 day for the latency histograms. A series that was away for longer counts its whole value again. That latest value is read in steps of 5 minutes, so after a gap a count can miss, or count twice, up to 5 minutes of events. A series that is away at the start of the range and restarts inside it can read high or low. To leave it out, set `observability.defaultDashboard` to `false`.
+- The dashboard of the chart, **Agent Substrate**, shows the workers, the actor lifecycle, the snapshots, the router and the API. Two snapshot panels compare a resume from object storage (`latest`) with one from the node (`local`). The second panel shows each phase. Both draw a line at 10 seconds, a typical webhook timeout. The dashboard needs the `app` label that these PodMonitors add. The counts over a long time range are sampled more coarsely, so they can be a few percent low. At 30 days, one measured count was 4 percent low. After a gap in the data, a query compares a counter with its latest value of the 7 days before, or of 1 day for the latency histograms. A series that was away for longer counts its whole value again. That latest value is read in steps of 5 minutes, so after a gap a count can miss, or count twice, up to 5 minutes of events. A series that is away at the start of the range and restarts inside it can read high or low. To leave the dashboard out, set `observability.defaultDashboard` to `false`.
+- The logs dashboard of the chart, **Agent Substrate logs**, reads Loki. It shows errors, a lifecycle timeline for each actor, the restore and checkpoint timing, and the logs of the control plane, the router and its tunnels, egress, the credential provider and the workers. Filter by control plane namespace, pool namespace, component, atespace, actor and text. The pool namespace lists each namespace with a container named `worker`, so narrow it if another app has one. A toggle hides the lines about telemetry that could not be exported. It needs a Loki data source. Each stream needs the labels `namespace`, `pod` and `container`, as the Kubernetes log source of Grafana Alloy sets them. To leave it out, set `observability.logsDashboard` to `false`.
 - Upstream v1.0.1 ships no dashboard. The dashboard ConfigMaps carry the label `grafana_dashboard: "1"`. Change the label name with `observability.dashboardLabel`.
 
 ## Define actors

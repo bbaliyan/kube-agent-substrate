@@ -53,6 +53,13 @@
         "endpoint": { "type": "string", "pattern": "^(\\s*|http://\\S+)$" }
       }
     },
+    "atelet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshotDetachDelay": { "type": "string", "pattern": "^([1-9][0-9]{0,4}[mh])?$" }
+      }
+    },
     "egress": {
       "type": "object",
       "additionalProperties": false,

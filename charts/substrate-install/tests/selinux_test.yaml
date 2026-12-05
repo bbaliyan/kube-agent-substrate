@@ -19,6 +19,9 @@ tests:
       - notMatchRegex:
           path: data["patch-25-atelet-selinux"]
           pattern: 'target:'
+      - notMatchRegex:
+          path: data["patch-25-atelet-selinux"]
+          pattern: 'device-plugins'
 
   - it: sets no level by default
     set:
@@ -37,6 +40,19 @@ tests:
       - matchRegex:
           path: data["patch-25-atelet-selinux"]
           pattern: 'name: atelet[\s\S]*seLinuxOptions:\s+level: s0:c100,c200\s+type: container_engine_t'
+
+  - it: drops the device plugin mount of atelet when the type is not spc_t
+    set:
+      selinux.enabled: true
+      selinux.type: container_engine_t
+      selinux.level: "s0:c100,c200"
+    asserts:
+      - matchRegex:
+          path: data["patch-25-atelet-selinux"]
+          pattern: '\$patch: delete\s+name: device-plugins'
+      - matchRegex:
+          path: data["patch-25-atelet-selinux"]
+          pattern: 'name: atelet\s+volumeMounts:\s+- \$patch: delete\s+mountPath: /var/lib/kubelet/device-plugins'
 
   - it: fails when the type is not spc_t and the level is missing
     set:

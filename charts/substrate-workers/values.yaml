@@ -52,6 +52,8 @@ observability:
     - {name: atenet-egress-metrics, app: atenet-egress, port: metrics, path: /metrics}
   # The dashboard of this chart, files/dashboard.json: workers, actor lifecycle, snapshots, router and API.
   defaultDashboard: true
+  # The logs dashboard of this chart, files/logs-dashboard.json. It reads Loki streams with the labels namespace, pod and container.
+  logsDashboard: true
   # More Grafana dashboards. Each key is a file name, each value the dashboard JSON. Upstream ships none.
   dashboards: {}
   dashboardLabel: grafana_dashboard

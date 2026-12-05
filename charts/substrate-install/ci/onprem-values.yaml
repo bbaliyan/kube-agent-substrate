@@ -20,6 +20,8 @@ selinux:
   enabled: true
 otlp:
   enabled: false
+atelet:
+  snapshotDetachDelay: 24h
 config:
   clusterSize: size0
   ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/example/sa/frontend

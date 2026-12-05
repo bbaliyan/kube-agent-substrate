@@ -9,11 +9,13 @@
 # /scripts/bindings holds one line for each member of an access binding: atespace, role and member.
 # With the argument "unregister" it removes them instead (see unregister below).
 # Input: /scripts/plan holds one line for each actor: name, atespace, template
-# name, egress hash and warm or cold. /actors/<name>/ holds template-name, egress-hash,
-# template.yaml and, if the actor has egress rules, egress-policy.json.
+# name, egress hash and the mode: warm, cold or template. /actors/<name>/ holds template-name,
+# egress-hash, template.yaml and, if the actor has egress rules, egress-policy.json.
 # The template name carries a hash of the template. A different name on a live
 # actor means the actor must move to a new template. The egress policy has no
 # name hash: the script compares it with the live policy and updates it in place.
+# A template-only entry (mode "template") registers its template and waits for the golden
+# snapshot. It creates no actor and no egress policy: another client creates the actors.
 set -euo pipefail
 
 NS="${SUBSTRATE_NAMESPACE:-ate-system}"
@@ -173,18 +175,55 @@ delete_template() {
 }
 
 # Deletes the older templates of this actor. Their names are the actor name,
-# cut to the length that the chart uses, and 10 hex characters.
+# cut to the length that the chart uses, and 10 hex characters. The optional fourth
+# argument lists, one per line, the templates to keep because an actor still uses them.
 delete_old_templates() {
-  local actor="$1" atespace="$2" keep="$3" prefix name
+  local actor="$1" atespace="$2" keep="$3" in_use="${4:-}" prefix name
   prefix="${actor:0:52}"
   prefix="${prefix%-}"
   fetch get actor-templates -a "$atespace" || return 0
   while IFS= read -r name; do
     [ -n "$name" ] || continue
+    if grep -qxF -- "$name" <<<"$in_use"; then
+      log "Keep old template $atespace/$name: an actor still uses it"
+      continue
+    fi
     log "Delete old template $atespace/$name"
     delete_template "$name" "$atespace"
   done < <(jq -r --arg pattern "^${prefix}-[0-9a-f]{10}\$" --arg keep "$keep" \
     '.actorTemplates[]? | .metadata.name | select(test($pattern) and . != $keep)' <<<"$FETCHED")
+}
+
+# The templates that the actors of an atespace use, one per line.
+templates_in_use() {
+  fetch get actors -a "$1" || return 0
+  jq -r '.actors[]? | .actorTemplate.name // empty' <<<"$FETCHED"
+}
+
+# The server builds the golden snapshot of a new template: it starts a golden actor, takes a
+# snapshot and tags it. An actor created from the template starts from that snapshot. The status
+# names the tag when the snapshot is ready, and holds an error message when the build failed for good.
+golden_snapshot_ready() {
+  local atespace="$1" template="$2" error
+  fetch get actor-template "$template" -a "$atespace" || return 1
+  error=$(jq -r '.status.goldenSnapshotStatus.errorMessage // ""' <<<"$FETCHED")
+  if [ -n "$error" ]; then
+    log "FAILED: the golden snapshot of $atespace/$template failed: $error. Delete the template with kubectl ate, and sync again."
+    exit 1
+  fi
+  [ -n "$(jq -r '.status.goldenSnapshotStatus.goldenTag.name // ""' <<<"$FETCHED")" ]
+}
+
+# Registers the template of a template-only entry. Another client creates actors from it, and an
+# actor keeps the template it started from. So an older template is deleted only when no actor uses it.
+reconcile_template_only() {
+  local actor="$1" atespace="$2" template="$3" in_use
+  ensure_template "$actor" "$atespace" "$template"
+  wait_until "golden snapshot of template $atespace/$template" golden_snapshot_ready "$atespace" "$template"
+  # A plain assignment, so a failed list stops the script instead of reading as "no actor".
+  in_use=$(templates_in_use "$atespace")
+  delete_old_templates "$actor" "$atespace" "$template" "$in_use"
+  log "Template $atespace/$template is current"
 }
 
 create_actor() {
@@ -253,9 +292,13 @@ warm_actor() {
 }
 
 reconcile() {
-  local actor="$1" atespace="$2" template="$3" egress_hash="$4" warm="${5:-cold}" current state
+  local actor="$1" atespace="$2" template="$3" egress_hash="$4" mode="${5:-cold}" current state
   wait_until "ConfigMap of actor $actor holds $template and $egress_hash" actor_data_current "$actor" "$template" "$egress_hash"
   ensure_atespace "$atespace"
+  if [ "$mode" = "template" ]; then
+    reconcile_template_only "$actor" "$atespace" "$template"
+    return 0
+  fi
 
   if ! fetch get actor "$actor" -a "$atespace"; then
     create_actor "$actor" "$atespace" "$template"
@@ -296,7 +339,7 @@ reconcile() {
   fi
   reconcile_egress_policy "$actor" "$atespace"
   delete_old_templates "$actor" "$atespace" "$template"
-  if [ "$warm" = "warm" ]; then warm_actor "$actor" "$atespace"; fi
+  if [ "$mode" = "warm" ]; then warm_actor "$actor" "$atespace"; fi
   log "Actor $atespace/$actor is current"
 }
 
@@ -345,21 +388,24 @@ reconcile_binding() {
 }
 
 # Removes what the plan registered: each actor, its templates, and then each atespace that is empty.
+# A template-only entry has no actor of its own, so the hook deletes only its templates.
 # It runs as the PreDelete hook, only when unregister.enabled is true. The atespace delete needs the
 # owner role, which the Job holds in each atespace (see the bindings). An atespace that another
 # agent still uses answers FailedPrecondition, and the script leaves it. Each step accepts NotFound.
 unregister() {
-  local actor atespace rest atespaces=" " first
+  local actor atespace mode atespaces=" " first
   read -r _ first _ <"$PLAN" || true
   if [ -z "$first" ]; then
     log "The plan is empty. Nothing to unregister."
     return 0
   fi
   wait_until "ate-api-server in $NS is not available" atespace_readable "$first"
-  while read -r -u 3 actor atespace rest; do
+  while read -r -u 3 actor atespace _ _ mode; do
     [ -n "$actor" ] || continue
-    log "Delete actor $atespace/$actor"
-    delete_object actor "$actor" -a "$atespace" || exit 1
+    if [ "$mode" != "template" ]; then
+      log "Delete actor $atespace/$actor"
+      delete_object actor "$actor" -a "$atespace" || exit 1
+    fi
     delete_old_templates "$actor" "$atespace" ""
     case "$atespaces" in *" $atespace "*) ;; *) atespaces="$atespaces$atespace " ;; esac
   done 3<"$PLAN"
@@ -378,9 +424,9 @@ if [ "${1:-}" = unregister ]; then
 fi
 
 wait_until "ate-api-server in $NS is not available" api_available
-while read -r -u 3 actor atespace template egress_hash warm; do
+while read -r -u 3 actor atespace template egress_hash mode; do
   [ -n "$actor" ] || continue
-  reconcile "$actor" "$atespace" "$template" "$egress_hash" "${warm:-cold}"
+  reconcile "$actor" "$atespace" "$template" "$egress_hash" "${mode:-cold}"
 done 3<"$PLAN"
 
 # The bindings come before the busy check, so a busy actor does not hold back a grant.

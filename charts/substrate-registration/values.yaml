@@ -1,6 +1,7 @@
 # Give this chart the same `snapshotStorageLocation` and `actors` as the
 # substrate-actor chart. Use one values file for both releases. The Job reads the
-# actor data from the ConfigMaps that the substrate-actor chart renders.
+# actor data from the ConfigMaps that the substrate-actor chart renders. An entry with
+# `templateOnly: true` gets its template and no actor.
 snapshotStorageLocation: objectstore://substrate-snapshots
 actors: []
 

@@ -63,6 +63,38 @@ tests:
           path: data.plan
           pattern: 'pr-review-453ef36640 4f53cda18c warm'
 
+  - it: plans a template-only entry as template, with the template name of the same actor
+    template: templates/configmap.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          templateOnly: true
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          env:
+            LOG_LEVEL: debug
+          resources:
+            cpuMillicores: 2000
+            memoryBytes: 4294967296
+    asserts:
+      - equal:
+          path: data.plan
+          value: |
+            pr-review reviews pr-review-453ef36640 4f53cda18c template
+
+  - it: makes the Job an owner of the atespace of a template-only entry, so the hook can delete its template
+    template: templates/configmap.yaml
+    set:
+      unregister.enabled: true
+      actors:
+        - {name: workspace, atespace: sessions, templateOnly: true}
+    asserts:
+      - equal:
+          path: data.bindings
+          value: |
+            sessions owner user:system:serviceaccount:NAMESPACE:RELEASE-NAME-substrate-registration
+
   - it: runs the pinned image with the service account token as the credential
     template: templates/job.yaml
     asserts:

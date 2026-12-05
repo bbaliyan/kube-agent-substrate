@@ -266,3 +266,55 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "webhook"
+
+  - it: renders the template of a template-only entry with the same name as the actor, and no egress policy
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          templateOnly: true
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          env:
+            LOG_LEVEL: info
+          resources:
+            cpuMillicores: 2000
+            memoryBytes: 4294967296
+    asserts:
+      - equal:
+          path: data["template-name"]
+          value: pr-review-a175edb34e
+      - matchRegex:
+          path: data["template.yaml"]
+          pattern: "(?m)^  name: pr-review-a175edb34e$"
+      - notExists:
+          path: data["egress-policy.json"]
+
+  - it: rejects egress rules on a template-only entry, which has no actor to hold the policy
+    set:
+      actors:
+        - name: probe
+          atespace: probes
+          templateOnly: true
+          image: registry.example.com/agents/probe@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [git.example.com]
+    asserts:
+      - failedTemplate:
+          errorPattern: "egress"
+
+  - it: rejects a warm template-only entry, which has no actor to resume
+    set:
+      actors:
+        - name: probe
+          atespace: probes
+          templateOnly: true
+          warm: true
+          image: registry.example.com/agents/probe@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+    asserts:
+      - failedTemplate:
+          errorPattern: "warm"

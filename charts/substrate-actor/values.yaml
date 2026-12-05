@@ -1,4 +1,7 @@
 # One entry in `actors` defines one actor: its template and its egress policy.
+# An entry with `templateOnly: true` defines a template and no actor: the registration
+# Job registers the template and waits for its golden snapshot, and another client
+# creates actors from it. Such an entry has no egress rules and is not warm.
 # See ci/ for complete examples.
 
 # Where the control plane stores snapshots. The bucket name is a consumer input.

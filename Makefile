@@ -65,7 +65,7 @@ test-template-fields:
 	test "$$(listed charts/substrate-actor/templates/_helpers.tpl)" = "$$(listed charts/substrate-registration/templates/_helpers.tpl)" || { echo 'the two charts hash different fields'; exit 1; }; \
 	fields=$$(jq -r '.definitions.actor.properties|keys[]' charts/substrate-actor/values.schema.json); test -n "$$fields"; \
 	for field in $$fields; do \
-	  case "$$field" in egress|warm) continue ;; esac; \
+	  case "$$field" in egress|warm|templateOnly) continue ;; esac; \
 	  listed charts/substrate-actor/templates/_helpers.tpl | grep -qx "$$field" || { echo "actor field $$field is neither in the template name hash nor in the list of fields that are not part of the template (Makefile)"; exit 1; }; \
 	done
 

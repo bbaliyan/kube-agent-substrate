@@ -78,8 +78,14 @@
           "type": "boolean",
           "description": "Mounts the trust bundle of the egress gateway and the public roots at /run/ate/egress-trust-bundle/trust-bundle.pem. An https egress rule needs it. The application must trust that file, for example through SSL_CERT_FILE."
         },
-        "egress": { "type": "array", "items": { "$ref": "#/definitions/egressRule" } }
-      }
+        "egress": { "type": "array", "items": { "$ref": "#/definitions/egressRule" } },
+        "templateOnly": {
+          "type": "boolean",
+          "description": "Registers the ActorTemplate and waits for its golden snapshot, but creates no actor and no egress policy. Another client creates actors from the template. It cannot be warm, and it has no egress rules."
+        }
+      },
+      "if": { "required": ["templateOnly"], "properties": { "templateOnly": { "const": true } } },
+      "then": { "properties": { "warm": { "const": false }, "egress": { "maxItems": 0 } } }
     }
   },
   "properties": {

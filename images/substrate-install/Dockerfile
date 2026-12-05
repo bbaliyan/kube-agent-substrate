@@ -5,6 +5,10 @@
 # SUBSTRATE_COMMIT together. The build fails if the tag no longer names the
 # commit. Renovate updates both in one pull request (renovate.json).
 #
+# Before you merge a new version, read the workaround ledger in the README and search the charts for
+# "TODO(agent-substrate/substrate#". Each names an upstream issue. If the new version fixes an issue, delete its
+# workaround in the same pull request.
+#
 # The build stage runs on the build platform and cross-compiles, so a build for
 # arm64 needs no emulation.
 

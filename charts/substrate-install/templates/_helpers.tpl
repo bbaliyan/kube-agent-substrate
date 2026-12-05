@@ -194,6 +194,8 @@ current-context: {{ include "substrate-install.contextName" . }}
 {{- if or (not .Values.otlp.enabled) (trim .Values.otlp.endpoint) -}}true{{- end -}}
 {{- end -}}
 
+{{- /* TODO(agent-substrate/substrate#1258): upstream points the default OTLP export at a collector that exists only on GKE. When a release fixes that, delete the OTLP workaround: the patches 27, 28 and 29, the patch-otel step, the otlp values and their schema, tests and README sections. The row of #1258 in the workaround ledger of the README lists it. */ -}}
+
 {{- /* The OTLP patch: a Component for the ate-otel-config ConfigMap, which every control plane component reads with envFrom and atecontroller copies to the worker pods. With an endpoint, it replaces the collector address. With otlp.enabled false, it removes the address, which also stops the OTLP relay of atelet and the tracing of Envoy in atenet-router, and it selects no OTLP exporter: the control plane serves its metrics for a Prometheus scrape only. The merge patch has no target, so kustomize fails the build if no ConfigMap named ate-otel-config exists. The test operation fails it if upstream changes the address, so a release that fixes the default gets this patch reviewed again. A replace or remove of a missing key does not fail in kustomize. */ -}}
 {{- define "substrate-install.otelPatch" -}}
 {{- $o := .Values.otlp -}}

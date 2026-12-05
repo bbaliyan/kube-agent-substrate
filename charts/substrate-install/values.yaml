@@ -87,6 +87,8 @@ selinux:
 egress:
   trustedCaPem: ""
 
+# TODO(agent-substrate/substrate#1258): delete these values, and the rest of the OTLP workaround, when upstream fixes
+# its default OTLP address. See the workaround ledger in the README.
 # The OTLP export of the control plane and the workers. Upstream sends it to a collector address that exists only on
 # GKE, so on other clusters each component logs "name resolver error: produced zero addresses". Leave both values
 # at the default to keep the upstream address.

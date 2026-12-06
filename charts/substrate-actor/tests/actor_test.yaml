@@ -286,6 +286,9 @@ tests:
                   - header: Authorization
                     prefix: "Bearer "
                     credentialUri: ate-secret://secrets/reviews/git-token
+      - equal:
+          path: data["egress-hash"]
+          value: 5ed5b05bf2
       - matchRegex:
           path: data["egress-policy.json"]
           pattern: '"effects":\{"replaceHeaders":\[\{"credentialUri":"ate-secret://secrets/reviews/git-token","header":"Authorization","prefix":"Bearer "\}\]\}'
@@ -428,7 +431,7 @@ tests:
                   credentialUri: ate-secret://secrets/reviews/t16
     asserts:
       - failedTemplate:
-          errorPattern: "credentials"
+          errorPattern: "maxItems: got 17, want 16"
 
   - it: rejects an empty list of credentials
     template: templates/actor.yaml
@@ -445,9 +448,9 @@ tests:
               credentials: []
     asserts:
       - failedTemplate:
-          errorPattern: "credentials"
+          errorPattern: "minItems: got 0, want 1"
 
-  - it: changes the egress hash when one header of the list changes
+  - it: hashes the list of credentials
     template: templates/actor.yaml
     set:
       snapshotStorageLocation: objectstore://example-snapshots
@@ -466,12 +469,9 @@ tests:
                 - header: PRIVATE-TOKEN
                   credentialUri: ate-secret://secrets/reviews/git-token
     asserts:
-      - matchRegex:
+      - equal:
           path: data["egress-hash"]
-          pattern: "^[0-9a-f]{10}$"
-      - notEqual:
-          path: data["egress-hash"]
-          value: 4f53cda18c
+          value: b6ba52c31c
 
   - it: rejects a webhook block, because the chart runs no shim
     template: templates/actor.yaml

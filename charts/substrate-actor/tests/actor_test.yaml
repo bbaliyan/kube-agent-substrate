@@ -304,13 +304,13 @@ tests:
           resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
           egress:
             - protocol: https
-              hostnames: [git.example.com]
+              hostnames: [api.example.com]
               credentials:
                 - header: Authorization
                   prefix: "Basic "
-                  credentialUri: ate-secret://secrets/reviews/git-basic
-                - header: PRIVATE-TOKEN
-                  credentialUri: ate-secret://secrets/reviews/git-token
+                  credentialUri: ate-secret://secrets/reviews/basic-auth
+                - header: X-Api-Token
+                  credentialUri: ate-secret://secrets/reviews/api-token
     asserts:
       - equal:
           path: data["egress-policy.yaml"]
@@ -320,19 +320,19 @@ tests:
               name: default
             rules:
             - https:
-                hostnames: ["git.example.com"]
+                hostnames: ["api.example.com"]
                 ports:
                   numbers: [443]
                 effects:
                   replaceHeaders:
                   - header: Authorization
                     prefix: "Basic "
-                    credentialUri: ate-secret://secrets/reviews/git-basic
-                  - header: PRIVATE-TOKEN
-                    credentialUri: ate-secret://secrets/reviews/git-token
+                    credentialUri: ate-secret://secrets/reviews/basic-auth
+                  - header: X-Api-Token
+                    credentialUri: ate-secret://secrets/reviews/api-token
       - matchRegex:
           path: data["egress-policy.json"]
-          pattern: '"replaceHeaders":\[\{"credentialUri":"ate-secret://secrets/reviews/git-basic","header":"Authorization","prefix":"Basic "\},\{"credentialUri":"ate-secret://secrets/reviews/git-token","header":"PRIVATE-TOKEN"\}\]'
+          pattern: '"replaceHeaders":\[\{"credentialUri":"ate-secret://secrets/reviews/basic-auth","header":"Authorization","prefix":"Basic "\},\{"credentialUri":"ate-secret://secrets/reviews/api-token","header":"X-Api-Token"\}\]'
 
   - it: rejects credential and credentials on one rule
     template: templates/actor.yaml
@@ -345,17 +345,17 @@ tests:
           resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
           egress:
             - protocol: https
-              hostnames: [git.example.com]
+              hostnames: [api.example.com]
               credential:
                 header: Authorization
                 prefix: "Bearer "
-                credentialUri: ate-secret://secrets/reviews/git-token
+                credentialUri: ate-secret://secrets/reviews/api-token
               credentials:
                 - header: Authorization
                   prefix: "Basic "
-                  credentialUri: ate-secret://secrets/reviews/git-basic
-                - header: PRIVATE-TOKEN
-                  credentialUri: ate-secret://secrets/reviews/git-token
+                  credentialUri: ate-secret://secrets/reviews/basic-auth
+                - header: X-Api-Token
+                  credentialUri: ate-secret://secrets/reviews/api-token
     asserts:
       - failedTemplate:
           errorPattern: "not both"
@@ -371,13 +371,13 @@ tests:
           resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
           egress:
             - protocol: https
-              hostnames: [git.example.com]
+              hostnames: [api.example.com]
               credentials:
                 - header: Authorization
                   prefix: "Basic "
-                  credentialUri: ate-secret://secrets/reviews/git-basic
+                  credentialUri: ate-secret://secrets/reviews/basic-auth
                 - header: authorization
-                  credentialUri: ate-secret://secrets/reviews/git-token
+                  credentialUri: ate-secret://secrets/reviews/api-token
     asserts:
       - failedTemplate:
           errorPattern: "set more than once"
@@ -393,7 +393,7 @@ tests:
           resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
           egress:
             - protocol: https
-              hostnames: [git.example.com]
+              hostnames: [api.example.com]
               credentials:
                 - header: X-Header-0
                   credentialUri: ate-secret://secrets/reviews/t0
@@ -444,7 +444,7 @@ tests:
           resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
           egress:
             - protocol: https
-              hostnames: [git.example.com]
+              hostnames: [api.example.com]
               credentials: []
     asserts:
       - failedTemplate:
@@ -461,17 +461,17 @@ tests:
           resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
           egress:
             - protocol: https
-              hostnames: [git.example.com]
+              hostnames: [api.example.com]
               credentials:
                 - header: Authorization
                   prefix: "Basic "
-                  credentialUri: ate-secret://secrets/reviews/git-basic
-                - header: PRIVATE-TOKEN
-                  credentialUri: ate-secret://secrets/reviews/git-token
+                  credentialUri: ate-secret://secrets/reviews/basic-auth
+                - header: X-Api-Token
+                  credentialUri: ate-secret://secrets/reviews/api-token
     asserts:
       - equal:
           path: data["egress-hash"]
-          value: b6ba52c31c
+          value: 08dccab654
 
   - it: rejects a webhook block, because the chart runs no shim
     template: templates/actor.yaml

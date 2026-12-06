@@ -25,7 +25,7 @@ actors:
           - header: Authorization
             prefix: "Basic "
             credentialUri: ate-secret://secrets/harness/basic
-          - header: PRIVATE-TOKEN
+          - header: X-Api-Token
             credentialUri: ate-secret://secrets/harness/token
       - protocol: tlsPassthrough
         hostnames: ["*.example.org"]

@@ -340,18 +340,18 @@ The chart renders one ConfigMap for each actor, with the ActorTemplate and the e
 
 An entry with `templateOnly: true` is for a client that creates its own actors from the template, for example one actor for each user session. The registration Job registers the template and waits for its golden snapshot. It creates no actor and no egress policy, so the entry must have no `egress` rules and cannot be `warm`. The template name is the same as for an actor with the same fields. The client reads the name from the `template-name` key of the ConfigMap `<name>-actor`. The key changes before the golden snapshot exists. So before the client creates an actor, it must verify that the template status has `goldenSnapshotStatus.goldenTag`.
 
-An egress rule replaces a header only when the actor sends that header. Set `credential` for one header, or `credentials` for several. A rule must not set both. Each entry has `header`, `prefix` (optional) and `credentialUri`. A header name must not repeat in a list, and the chart compares names without regard to case. Use a list when one host needs a different form of credential for each client, for example `Authorization: Basic` for one tool and `PRIVATE-TOKEN` for another:
+An egress rule replaces a header only when the actor sends that header. Set `credential` for one header, or `credentials` for several. A rule must not set both. Each entry has `header`, `prefix` (optional) and `credentialUri`. A header name must not repeat in a list, and the chart compares names without regard to case. Use a list when one host needs a different credential form for each client, for example `Authorization: Basic` for one tool and a custom token header for another:
 
 ```yaml
 egress:
   - protocol: https
-    hostnames: [git.example.com]
+    hostnames: [api.example.com]
     credentials:
       - header: Authorization
         prefix: "Basic "
-        credentialUri: ate-secret://secrets/reviews/git-basic
-      - header: PRIVATE-TOKEN
-        credentialUri: ate-secret://secrets/reviews/git-token
+        credentialUri: ate-secret://secrets/reviews/basic-auth
+      - header: X-Api-Token
+        credentialUri: ate-secret://secrets/reviews/api-token
 ```
 
 Two rules for the same host and port are refused by the control plane, so the list must be in one rule.

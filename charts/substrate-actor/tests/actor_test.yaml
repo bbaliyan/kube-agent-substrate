@@ -253,6 +253,226 @@ tests:
           path: data["egress-policy.json"]
           pattern: '"rules":\[\{"http":\{"hostnames":\["plain.example.com"\],"ports":\{"numbers":\[80\]\}\}\},\{"https":\{"hostnames":\["git.example.com"\],"ports":\{"numbers":\[8443\]\}\}\},\{"tlsPassthrough":\{"hostnames":\["raw.example.com"\],"ports":\{"numbers":\[443\]\}\}\}\]'
 
+  - it: renders the single credential as one replaced header
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [git.example.com]
+              credential:
+                header: Authorization
+                prefix: "Bearer "
+                credentialUri: ate-secret://secrets/reviews/git-token
+    asserts:
+      - equal:
+          path: data["egress-policy.yaml"]
+          value: |
+            metadata:
+              atespace: reviews
+              name: default
+            rules:
+            - https:
+                hostnames: ["git.example.com"]
+                ports:
+                  numbers: [443]
+                effects:
+                  replaceHeaders:
+                  - header: Authorization
+                    prefix: "Bearer "
+                    credentialUri: ate-secret://secrets/reviews/git-token
+      - matchRegex:
+          path: data["egress-policy.json"]
+          pattern: '"effects":\{"replaceHeaders":\[\{"credentialUri":"ate-secret://secrets/reviews/git-token","header":"Authorization","prefix":"Bearer "\}\]\}'
+
+  - it: renders a list of credentials as one replaced header each
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [git.example.com]
+              credentials:
+                - header: Authorization
+                  prefix: "Basic "
+                  credentialUri: ate-secret://secrets/reviews/git-basic
+                - header: PRIVATE-TOKEN
+                  credentialUri: ate-secret://secrets/reviews/git-token
+    asserts:
+      - equal:
+          path: data["egress-policy.yaml"]
+          value: |
+            metadata:
+              atespace: reviews
+              name: default
+            rules:
+            - https:
+                hostnames: ["git.example.com"]
+                ports:
+                  numbers: [443]
+                effects:
+                  replaceHeaders:
+                  - header: Authorization
+                    prefix: "Basic "
+                    credentialUri: ate-secret://secrets/reviews/git-basic
+                  - header: PRIVATE-TOKEN
+                    credentialUri: ate-secret://secrets/reviews/git-token
+      - matchRegex:
+          path: data["egress-policy.json"]
+          pattern: '"replaceHeaders":\[\{"credentialUri":"ate-secret://secrets/reviews/git-basic","header":"Authorization","prefix":"Basic "\},\{"credentialUri":"ate-secret://secrets/reviews/git-token","header":"PRIVATE-TOKEN"\}\]'
+
+  - it: rejects credential and credentials on one rule
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [git.example.com]
+              credential:
+                header: Authorization
+                prefix: "Bearer "
+                credentialUri: ate-secret://secrets/reviews/git-token
+              credentials:
+                - header: Authorization
+                  prefix: "Basic "
+                  credentialUri: ate-secret://secrets/reviews/git-basic
+                - header: PRIVATE-TOKEN
+                  credentialUri: ate-secret://secrets/reviews/git-token
+    asserts:
+      - failedTemplate:
+          errorPattern: "not both"
+
+  - it: rejects a repeated header name, compared without case
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [git.example.com]
+              credentials:
+                - header: Authorization
+                  prefix: "Basic "
+                  credentialUri: ate-secret://secrets/reviews/git-basic
+                - header: authorization
+                  credentialUri: ate-secret://secrets/reviews/git-token
+    asserts:
+      - failedTemplate:
+          errorPattern: "set more than once"
+
+  - it: rejects more than 16 credentials on one rule
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [git.example.com]
+              credentials:
+                - header: X-Header-0
+                  credentialUri: ate-secret://secrets/reviews/t0
+                - header: X-Header-1
+                  credentialUri: ate-secret://secrets/reviews/t1
+                - header: X-Header-2
+                  credentialUri: ate-secret://secrets/reviews/t2
+                - header: X-Header-3
+                  credentialUri: ate-secret://secrets/reviews/t3
+                - header: X-Header-4
+                  credentialUri: ate-secret://secrets/reviews/t4
+                - header: X-Header-5
+                  credentialUri: ate-secret://secrets/reviews/t5
+                - header: X-Header-6
+                  credentialUri: ate-secret://secrets/reviews/t6
+                - header: X-Header-7
+                  credentialUri: ate-secret://secrets/reviews/t7
+                - header: X-Header-8
+                  credentialUri: ate-secret://secrets/reviews/t8
+                - header: X-Header-9
+                  credentialUri: ate-secret://secrets/reviews/t9
+                - header: X-Header-10
+                  credentialUri: ate-secret://secrets/reviews/t10
+                - header: X-Header-11
+                  credentialUri: ate-secret://secrets/reviews/t11
+                - header: X-Header-12
+                  credentialUri: ate-secret://secrets/reviews/t12
+                - header: X-Header-13
+                  credentialUri: ate-secret://secrets/reviews/t13
+                - header: X-Header-14
+                  credentialUri: ate-secret://secrets/reviews/t14
+                - header: X-Header-15
+                  credentialUri: ate-secret://secrets/reviews/t15
+                - header: X-Header-16
+                  credentialUri: ate-secret://secrets/reviews/t16
+    asserts:
+      - failedTemplate:
+          errorPattern: "credentials"
+
+  - it: rejects an empty list of credentials
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [git.example.com]
+              credentials: []
+    asserts:
+      - failedTemplate:
+          errorPattern: "credentials"
+
+  - it: changes the egress hash when one header of the list changes
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [git.example.com]
+              credentials:
+                - header: Authorization
+                  prefix: "Basic "
+                  credentialUri: ate-secret://secrets/reviews/git-basic
+                - header: PRIVATE-TOKEN
+                  credentialUri: ate-secret://secrets/reviews/git-token
+    asserts:
+      - matchRegex:
+          path: data["egress-hash"]
+          pattern: "^[0-9a-f]{10}$"
+      - notEqual:
+          path: data["egress-hash"]
+          value: 4f53cda18c
+
   - it: rejects a webhook block, because the chart runs no shim
     template: templates/actor.yaml
     set:

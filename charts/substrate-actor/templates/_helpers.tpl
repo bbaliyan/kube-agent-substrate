@@ -101,9 +101,10 @@ rules:
     ports:
       numbers: {{ toJson . }}
 {{- end }}
-{{- with .credential }}
+{{- with include "substrate-actor.credentialHeaders" . | fromJsonArray }}
     effects:
       replaceHeaders:
+{{- range . }}
       - header: {{ .header }}
 {{- with .prefix }}
         prefix: {{ . | quote }}
@@ -111,6 +112,27 @@ rules:
         credentialUri: {{ .credentialUri }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- end -}}
+
+{{- /* The headers that one egress rule replaces, as a JSON list, from `credential` (one header) or `credentials` (a list). Upstream refuses a repeated header name, compared without case. The schema limits the list to 16 headers. */ -}}
+{{- define "substrate-actor.credentialHeaders" -}}
+{{- $headers := list -}}
+{{- $seen := dict -}}
+{{- if and (hasKey . "credential") (hasKey . "credentials") -}}
+{{- fail (printf "egress rule for %s: set credential or credentials, not both" (join "," .hostnames)) -}}
+{{- end -}}
+{{- range (default (list) (ternary (list .credential) .credentials (hasKey . "credential"))) -}}
+{{- $name := lower .header -}}
+{{- if hasKey $seen $name -}}
+{{- fail (printf "egress rule for %s: the header %s is set more than once" (join "," $.hostnames) .header) -}}
+{{- end -}}
+{{- $_ := set $seen $name true -}}
+{{- $header := dict "header" .header "credentialUri" .credentialUri -}}
+{{- with .prefix }}{{- $_ := set $header "prefix" . -}}{{- end -}}
+{{- $headers = append $headers $header -}}
+{{- end -}}
+{{- toJson $headers -}}
 {{- end -}}
 
 {{- /* The egress policy changes in place, so it has its own hash. The substrate-registration chart builds the same hash. */ -}}
@@ -125,10 +147,8 @@ rules:
 {{- $protocol := .protocol -}}
 {{- $rule := dict "hostnames" .hostnames -}}
 {{- with include "substrate-actor.ports" . | fromJsonArray }}{{- $_ := set $rule "ports" (dict "numbers" .) -}}{{- end -}}
-{{- with .credential -}}
-{{- $header := dict "header" .header "credentialUri" .credentialUri -}}
-{{- with .prefix }}{{- $_ := set $header "prefix" . -}}{{- end -}}
-{{- $_ := set $rule "effects" (dict "replaceHeaders" (list $header)) -}}
+{{- with include "substrate-actor.credentialHeaders" . | fromJsonArray -}}
+{{- $_ := set $rule "effects" (dict "replaceHeaders" .) -}}
 {{- end -}}
 {{- $rules = append $rules (dict $protocol $rule) -}}
 {{- end -}}

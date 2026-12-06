@@ -331,7 +331,7 @@ The chart renders one ConfigMap for each actor, with the ActorTemplate and the e
 | `command`, `args`, `env` | no | The process of the actor |
 | `workerSelector` | no | Labels of the worker pool |
 | `wakeupProbe` | no | `path`, `port` and `timeoutSeconds` (default 30) |
-| `egress` | no | Rules with `protocol` (`http`, `https` or `tlsPassthrough`), `hostnames`, `ports` and an optional `credential` |
+| `egress` | no | Rules with `protocol` (`http`, `https` or `tlsPassthrough`), `hostnames`, `ports` and an optional credential: `credential` for one header, or `credentials` for a list of up to 16 (see below) |
 | `egressTrustBundle` | no | Mounts the egress gateway CA (see below) |
 | `warm` | no | If `true`, the registration Job resumes the actor when it is suspended. Default `false`. See below. |
 | `templateOnly` | no | If `true`, the entry defines a template and no actor. Default `false`. See below. |
@@ -339,6 +339,22 @@ The chart renders one ConfigMap for each actor, with the ActorTemplate and the e
 `snapshotStorageLocation` is the snapshot location of every template. The default is `objectstore://substrate-snapshots`. The examples and the integration test use `s3://<bucket>/<prefix>`, and only that form is verified. `actors` defaults to an empty list.
 
 An entry with `templateOnly: true` is for a client that creates its own actors from the template, for example one actor for each user session. The registration Job registers the template and waits for its golden snapshot. It creates no actor and no egress policy, so the entry must have no `egress` rules and cannot be `warm`. The template name is the same as for an actor with the same fields. The client reads the name from the `template-name` key of the ConfigMap `<name>-actor`. The key changes before the golden snapshot exists. So before the client creates an actor, it must verify that the template status has `goldenSnapshotStatus.goldenTag`.
+
+An egress rule replaces a header only when the actor sends that header. Set `credential` for one header, or `credentials` for several. A rule must not set both. Each entry has `header`, `prefix` (optional) and `credentialUri`. A header name must not repeat in a list, and the chart compares names without regard to case. Use a list when one host needs a different credential form for each client, for example `Authorization: Basic` for one tool and a custom token header for another:
+
+```yaml
+egress:
+  - protocol: https
+    hostnames: [api.example.com]
+    credentials:
+      - header: Authorization
+        prefix: "Basic "
+        credentialUri: ate-secret://secrets/reviews/basic-auth
+      - header: X-Api-Token
+        credentialUri: ate-secret://secrets/reviews/api-token
+```
+
+Two rules for the same host and port are refused by the control plane, so the list must be in one rule.
 
 An `https` egress rule ends TLS at the egress gateway, so the application must trust the gateway CA. Set `egressTrustBundle: true`. The chart then mounts the gateway CA and the public roots in one file, `/run/ate/egress-trust-bundle/trust-bundle.pem`. Point the application at the file, for example with `SSL_CERT_FILE`. Python `requests` reads `REQUESTS_CA_BUNDLE`.
 

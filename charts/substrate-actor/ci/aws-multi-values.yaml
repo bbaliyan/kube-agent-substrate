@@ -18,10 +18,12 @@ actors:
     egress:
       - protocol: https
         hostnames: [git.example.com]
-        credential:
-          header: Authorization
-          prefix: "Bearer "
-          credentialUri: ate-secret://secrets/reviews/git-token
+        credentials:
+          - header: Authorization
+            prefix: "Basic "
+            credentialUri: ate-secret://secrets/reviews/basic-auth
+          - header: X-Api-Token
+            credentialUri: ate-secret://secrets/reviews/api-token
       - protocol: tlsPassthrough
         hostnames: ["*.llm.example.com"]
         ports: [443]

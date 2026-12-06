@@ -18,6 +18,15 @@ actors:
     egress:
       - protocol: https
         hostnames: [example.com]
+      # A list of two credentials in one rule. The test proves that the control plane accepts the policy.
+      - protocol: https
+        hostnames: [credentials.example.net]
+        credentials:
+          - header: Authorization
+            prefix: "Basic "
+            credentialUri: ate-secret://secrets/harness/basic
+          - header: X-Api-Token
+            credentialUri: ate-secret://secrets/harness/token
       - protocol: tlsPassthrough
         hostnames: ["*.example.org"]
         ports: [443]

@@ -282,7 +282,7 @@ The `substrate-workers` chart renders one WorkerPool in the release namespace. T
 | `selinux.enabled`, `selinux.type` | `false`, `spc_t` | See [SELinux on workers](#selinux-on-workers) |
 | `observability.enabled` | `false` | See [Observability](#observability) |
 
-The chart sets the limits equal to the requests, so each worker pod is Guaranteed. A worker must offer at least the CPU and memory of the actor it runs. You should run at least 2 workers: the golden snapshot holds one worker while an actor runs on another.
+The chart sets the limits equal to the requests, so each worker pod is Guaranteed. A worker must be larger than the actor it runs, because the API server counts a runtime overhead for each actor on top of its limits. A worker of exactly the actor's size can answer "no worker has room for the actor". You should run at least 2 workers: the golden snapshot holds one worker while an actor runs on another.
 
 `atelet` tolerates the taint `ate.dev/sandboxClass:NoSchedule`. To reserve nodes for workers, taint them with `ate.dev/sandboxClass=gvisor:NoSchedule`.
 

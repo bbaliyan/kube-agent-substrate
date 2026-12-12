@@ -20,12 +20,12 @@ ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca
 FROM scratch AS tools-amd64
 ADD --checksum=sha256:4e0ae7354d34a58bc094b7d9eb640f759d34300cbc23ee5cdbe3f9e7e06ab35b --chmod=755 https://github.com/agent-substrate/substrate/releases/download/v1.0.1/kubectl-ate-linux-amd64 /kubectl-ate
 ADD --checksum=sha256:b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f --chmod=755 https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64 /jq
-ADD --checksum=sha256:2e0c54ba696afd0df1e899e4344fa63d53d73107f9ac08173314d9be85bc76fd --unpack=true https://github.com/stunnel/static-curl/releases/download/8.23.0-1/curl-linux-x86_64-musl-8.23.0-1.tar.xz /curl-release/
+ADD --checksum=sha256:baedef270fcafd7aa5cbf45a53848ac50d8ad26478a205bc1eb5c0c79155b7a6 --unpack=true https://github.com/stunnel/static-curl/releases/download/8.24.0/curl-linux-x86_64-musl-8.24.0.tar.xz /curl-release/
 
 FROM scratch AS tools-arm64
 ADD --checksum=sha256:e202c6b9b655a24f4df65daf8c78695725ef32edc28854ae06bb9667943f116c --chmod=755 https://github.com/agent-substrate/substrate/releases/download/v1.0.1/kubectl-ate-linux-arm64 /kubectl-ate
 ADD --checksum=sha256:8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 --chmod=755 https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64 /jq
-ADD --checksum=sha256:e20f26e5b87c1883608f286f86bdabf39d3b8556e8a8e75dfe205e14bd206199 --unpack=true https://github.com/stunnel/static-curl/releases/download/8.23.0-1/curl-linux-aarch64-musl-8.23.0-1.tar.xz /curl-release/
+ADD --checksum=sha256:1ff775b469c890c308c60aa00ce4f1cd418540087ec505ddf3b918515b9c1fe0 --unpack=true https://github.com/stunnel/static-curl/releases/download/8.24.0/curl-linux-aarch64-musl-8.24.0.tar.xz /curl-release/
 
 # BuildKit builds only the stage of the target. Another architecture has no stage, so the build fails.
 FROM tools-${TARGETARCH} AS tools

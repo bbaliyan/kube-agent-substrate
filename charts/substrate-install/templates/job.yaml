@@ -129,6 +129,32 @@ spec:
             - {name: patches, mountPath: {{ $patchDir }}, readOnly: true}
             - {name: egress-build, mountPath: /work/manifests/ate-install/egress-build, readOnly: true}
 {{- end }}
+{{- if include "substrate-install.otelChanged" . }}
+        # Step 6: put the OTLP hash on the bundled credential provider, which reads ate-otel-config with envFrom.
+        # ate-setup applies its manifest on its own, and only when the k8s.io provider is selected. The step runs
+        # either way: it changes a file that nothing else reads when the provider is off. It fails if the manifest
+        # no longer holds the Deployment, or no longer reads ate-otel-config, so a release that drops the envFrom
+        # stops the install and shows that the patch is obsolete.
+        - name: patch-credential-provider
+          image: {{ $image }}
+          command:
+            - sh
+            - -ec
+            - |
+              file=/work/manifests/egress-credential-injection/k8s-credential-provider.yaml
+              grep -q "name: ate-otel-config" "$file" || { echo "the credential provider no longer reads ate-otel-config: the OTLP hash patch has no effect" >&2; exit 1; }
+              kustomize build --load-restrictor LoadRestrictionsNone /work/manifests/ate-install/provider-build -o /tmp/provider.yaml
+              test "$(grep -c "substrate-install/otel-sha256" /tmp/provider.yaml)" = 1
+              test "$(grep -c "^kind: " /tmp/provider.yaml)" = "$(grep -c "^kind: " "$file")"
+              cp /tmp/provider.yaml "$file"
+          securityContext:
+            {{- include "substrate-install.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: tmp, mountPath: /tmp}
+            - {name: patches, mountPath: {{ $patchDir }}, readOnly: true}
+            - {name: provider-build, mountPath: /work/manifests/ate-install/provider-build, readOnly: true}
+{{- end }}
       containers:
         - name: deploy
           image: {{ $image }}
@@ -158,6 +184,13 @@ spec:
             name: {{ include "substrate-install.fullname" . }}-{{ include "substrate-install.hash" . }}
             items:
               - {key: otel-build, path: kustomization.yaml}
+        {{- end }}
+        {{- if include "substrate-install.otelChanged" . }}
+        - name: provider-build
+          configMap:
+            name: {{ include "substrate-install.fullname" . }}-{{ include "substrate-install.hash" . }}
+            items:
+              - {key: provider-build, path: kustomization.yaml}
         {{- end }}
         {{- if include "substrate-install.egressBuilt" . }}
         - name: egress-build

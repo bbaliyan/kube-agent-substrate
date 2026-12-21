@@ -1,0 +1,10 @@
+# expect: trustedCaPem and the native upstream CA bundle .* both set
+# Input that the chart must refuse: the environment variable of ate-setup next to the inline CA.
+egress:
+  trustedCaPem: |
+    -----BEGIN CERTIFICATE-----
+    TESTPEM
+    -----END CERTIFICATE-----
+env:
+  - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+    value: egress-roots

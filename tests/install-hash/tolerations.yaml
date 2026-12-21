@@ -1,0 +1,4 @@
+# One valid change of one install input.
+tolerations:
+  - key: install
+    operator: Exists

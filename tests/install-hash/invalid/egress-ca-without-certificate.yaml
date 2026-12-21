@@ -1,3 +1,4 @@
-# Input that the chart must refuse. make test-install-hash expects the render to fail.
+# expect: at '/egress/trustedCaPem'
+# Input that the chart must refuse.
 egress:
   trustedCaPem: not a certificate

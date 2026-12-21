@@ -208,3 +208,49 @@ tests:
     template: templates/configmap.yaml
     asserts:
       - failedTemplate: {}
+
+  - it: refuses the environment variable of ate-setup for the native bundle together with trustedCaPem
+    set:
+      egress.trustedCaPem: "-----BEGIN CERTIFICATE-----TESTPEM"
+      env:
+        - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+          value: egress-roots
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "both set the roots of the egress gateway"
+
+  - it: refuses the native bundle in the config and in the environment together
+    set:
+      config.atenet.egress.upstreamCABundleConfigMap: egress-roots
+      env:
+        - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+          value: egress-roots
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "config.atenet.egress.upstreamCABundleConfigMap and the environment variable"
+
+  - it: accepts the environment variable alone and renders no patch and no Bundle
+    set:
+      env:
+        - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+          value: egress-roots
+    asserts:
+      - notExists:
+          path: data["patch-26-egress-trusted-ca"]
+        template: templates/configmap.yaml
+      - hasDocuments:
+          count: 0
+        template: templates/egress-ca-bundle.yaml
+
+  - it: ignores other environment variables when it checks the roots of the gateway
+    set:
+      egress.trustedCaPem: "-----BEGIN CERTIFICATE-----TESTPEM"
+      env:
+        - name: SOMETHING_ELSE
+          value: x
+    template: templates/configmap.yaml
+    asserts:
+      - exists:
+          path: data["patch-26-egress-trusted-ca"]

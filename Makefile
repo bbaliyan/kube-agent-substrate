@@ -82,17 +82,19 @@ test-release-pins:
 
 # The Job and the config map of the install chart are named with a hash of the inputs. The same inputs must give
 # the same name, and each effective input must change it. Each file in tests/install-hash is one valid change.
-# A render that fails, or a Job and a config map without the same hashed name, fails the target. Each file in
-# tests/install-hash/invalid must fail the render. The release name stays fixed, because the service account name
-# is an input.
+# A render that fails, or a Job and a config map without the same hashed name, fails the target.
+# Each file in tests/install-hash/invalid must make helm template fail, with the error that its first line
+# names ("# expect: <regex>"). Empty sets of fixtures, a broken file and an error of another kind fail the target.
+# The release name stays fixed, because the service account name is an input.
 test-install-hash:
 	set -e; \
+	chart="charts/substrate-install -f charts/substrate-install/ci/aws-values.yaml"; \
 	jobname() { \
-	  out=$$(helm template x charts/substrate-install -f charts/substrate-install/ci/aws-values.yaml "$$@" -s templates/job.yaml -s templates/configmap.yaml 2>&1) || { echo "render failed: $$*"; echo "$$out" | tail -3; return 1; }; \
+	  out=$$(helm template x $$chart "$$@" -s templates/job.yaml -s templates/configmap.yaml 2>&1) || { echo "render failed: $$*" >&2; echo "$$out" | tail -3 >&2; return 1; }; \
 	  names=$$(printf '%s\n' "$$out" | awk '/^kind:/{k=$$2} /^metadata:/{m=1;next} m&&/^  name:/{print k"="$$2; m=0}'); \
 	  job=$$(printf '%s\n' "$$names" | sed -n 's/^Job=//p'); config=$$(printf '%s\n' "$$names" | sed -n 's/^ConfigMap=//p'); \
-	  case "$$job" in *-substrate-install-[a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9]) ;; *) echo "no hashed Job name: $$*"; return 1 ;; esac; \
-	  test "$$job" = "$$config" || { echo "the Job and the config map have other names: $$job $$config"; return 1; }; \
+	  case "$$job" in *-substrate-install-[a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9]) ;; *) echo "no hashed Job name: $$*" >&2; return 1 ;; esac; \
+	  test "$$job" = "$$config" || { echo "the Job and the config map have other names: $$job $$config" >&2; return 1; }; \
 	  printf '%s\n' "$$job"; \
 	}; \
 	base=$$(jobname); \
@@ -100,15 +102,21 @@ test-install-hash:
 	test "$$base" = "$$(jobname --set substrate.version=$$(sed -n 's/^  version: //p' charts/substrate-install/values.yaml))" || { echo 'an input set to its default changes the name'; exit 1; }; \
 	changes=0; \
 	for file in tests/install-hash/*.yaml; do \
+	  test -f "$$file" || { echo "no fixture of a valid change: $$file"; exit 1; }; \
 	  other=$$(jobname -f "$$file") || exit 1; \
 	  test "$$base" != "$$other" || { echo "an effective input does not change the name: $$file"; exit 1; }; \
 	  changes=$$((changes + 1)); \
 	done; \
-	test "$$changes" -ge 1; \
+	refused=0; \
 	for file in tests/install-hash/invalid/*.yaml; do \
-	  if jobname -f "$$file" >/dev/null 2>&1; then echo "the chart accepts input that it must refuse: $$file"; exit 1; fi; \
+	  test -f "$$file" || { echo "no fixture of an invalid input: $$file"; exit 1; }; \
+	  expect=$$(sed -n 's/^# expect: //p' "$$file"); \
+	  test -n "$$expect" || { echo "$$file names no expected error (first line: # expect: <regex>)"; exit 1; }; \
+	  if out=$$(helm template x $$chart -f "$$file" 2>&1); then echo "the chart accepts input that it must refuse: $$file"; exit 1; fi; \
+	  printf '%s\n' "$$out" | grep -Eq -- "$$expect" || { echo "$$file fails with another error than '$$expect':"; echo "$$out" | head -3; exit 1; }; \
+	  refused=$$((refused + 1)); \
 	done; \
-	echo "install hash is stable, and $$changes changes of inputs give another name"
+	echo "install hash is stable, $$changes changes of inputs give another name and $$refused invalid inputs fail with their error"
 
 # Reads the upstream state for the pins. Needs the network, gh and docker with buildx. It is not part of
 # test-commit. It checks that the tag points at the pinned commit, that both kubectl-ate files have the pinned
@@ -196,6 +204,7 @@ image:
 test-image: image
 	IMAGE="$(IMAGE)" bash tests/install-image/test.sh
 	IMAGE="$(IMAGE)" bash tests/egress-ca/test-image.sh
+	IMAGE="$(IMAGE)" bash tests/otel-provider/test-image.sh
 
 # Pushes the multi-arch install image and prints its digest. CI runs it on main only.
 publish:

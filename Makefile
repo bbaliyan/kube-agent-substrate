@@ -19,9 +19,9 @@ REGISTRATION_IMAGE ?= substrate-registration:local
 PLATFORM ?=
 export REQUIRE_SIGNOFF := 0
 
-.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
+.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
 
-test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-examples commit-messages
+test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-examples commit-messages
 
 test-fast: secrets
 
@@ -53,6 +53,65 @@ test-charts:
 # The registration script against a stub of kubectl-ate: the idle gate and the no-change rerun.
 test-register:
 	bash charts/substrate-registration/tests/register_test.sh
+
+# One Substrate release in every pin. Each file that names the release must name the one of the install image:
+# the tag, the commit, the kubectl-ate URLs, substrate.version, the two appVersion values and the worker image of
+# substrate-workers. A pin that stays on the old release fails here. Offline: verify-release-upstream compares the
+# pins with the upstream tag, the release files and the worker image in the registry.
+test-release-pins:
+	set -e; \
+	pin() { sed -n "s/$$1//p" "$$2"; }; \
+	tag=$$(pin '^ARG SUBSTRATE_TAG=' images/substrate-install/Dockerfile | sort -u); \
+	commit=$$(pin '^ARG SUBSTRATE_COMMIT=' images/substrate-install/Dockerfile | sort -u); \
+	test -n "$$tag" -a -n "$$commit" -a "$$(echo "$$tag" | wc -l | tr -d ' ')" = 1 -a "$$(echo "$$commit" | wc -l | tr -d ' ')" = 1 || { echo "the install image must pin one tag and one commit: [$$tag] [$$commit]"; exit 1; }; \
+	same() { test "$$2" = "$$3" || { echo "stale pin, $$1: $$2, the install image has $$3"; exit 1; }; }; \
+	same 'registration image tag' "$$(pin '^ARG SUBSTRATE_TAG=' images/substrate-registration/Dockerfile)" "$$tag"; \
+	same 'counter image tag' "$$(pin '^ARG SUBSTRATE_TAG=' tests/integration/counter/Dockerfile)" "$$tag"; \
+	same 'counter image commit' "$$(pin '^ARG SUBSTRATE_COMMIT=' tests/integration/counter/Dockerfile)" "$$commit"; \
+	same 'substrate.version' "$$(pin '^  version: ' charts/substrate-install/values.yaml)" "$$tag"; \
+	same 'install appVersion' "$$(pin '^appVersion: ' charts/substrate-install/Chart.yaml)" "$$tag"; \
+	same 'registration appVersion' "$$(pin '^appVersion: ' charts/substrate-registration/Chart.yaml)" "$$tag"; \
+	same 'worker image tag' "$$(pin '^  tag: ' charts/substrate-workers/values.yaml)" "$$tag"; \
+	for arch in amd64 arm64; do \
+	  same "kubectl-ate $$arch URL" "$$(grep -c "/releases/download/$$tag/kubectl-ate-linux-$$arch /kubectl-ate$$" images/substrate-registration/Dockerfile || true)" 1; \
+	done; \
+	same 'kubectl-ate URLs' "$$(grep -c 'releases/download/v[^/]*/kubectl-ate-' images/substrate-registration/Dockerfile)" 2; \
+	grep -Eq '^  digest: sha256:[a-f0-9]{64}$$' charts/substrate-workers/values.yaml || { echo 'the worker image needs a sha256 digest'; exit 1; }; \
+	helm template x charts/substrate-workers | grep -Eq "workerImage: ghcr.io/agent-substrate/substrate/ateworker-gvisor:$$tag@sha256:[a-f0-9]{64}$$"; \
+	echo "release pins agree on $$tag $$commit"
+
+# The Job and the config map of the install chart are named with a hash of the inputs. The same inputs must give
+# the same name, and each effective input must change it. The release name stays fixed, because the service account
+# name is an input.
+test-install-hash:
+	set -e; \
+	name() { helm template x charts/substrate-install -f charts/substrate-install/ci/aws-values.yaml "$$@" -s templates/job.yaml | sed -n 's/^  name: //p' | head -1; }; \
+	base=$$(name); test -n "$$base"; \
+	test "$$base" = "$$(name)" || { echo 'the same inputs give another name'; exit 1; }; \
+	test "$$base" = "$$(name --set substrate.version=$$(sed -n 's/^  version: //p' charts/substrate-install/values.yaml))" || { echo 'an input set to its default changes the name'; exit 1; }; \
+	for change in substrate.version=v9.9.9 image.digest=sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee storage.bucket=another-bucket storage.region=eu-west-1 otlp.enabled=false egress.trustedCaPem=pem 'env[0].name=X' substrate.imageRepository=registry.example.com/substrate; do \
+	  test "$$base" != "$$(name --set "$$change")" || { echo "an effective input does not change the name: $$change"; exit 1; }; \
+	done; \
+	echo 'install hash is stable and sensitive'
+
+# Reads the upstream state for the pins. Needs the network, gh and docker with buildx. It is not part of
+# test-commit. It checks that the tag points at the pinned commit, that both kubectl-ate files have the pinned
+# SHA256 and that the worker image tag has the pinned digest.
+verify-release-upstream:
+	set -e; \
+	tag=$$(sed -n 's/^ARG SUBSTRATE_TAG=//p' images/substrate-install/Dockerfile | head -1); \
+	commit=$$(sed -n 's/^ARG SUBSTRATE_COMMIT=//p' images/substrate-install/Dockerfile | head -1); \
+	got=$$(git ls-remote https://github.com/agent-substrate/substrate "refs/tags/$$tag^{}" | cut -f1); \
+	test "$$got" = "$$commit" || { echo "tag $$tag is $$got, pinned $$commit"; exit 1; }; \
+	for arch in amd64 arm64; do \
+	  want=$$(sed -n "s|.*--checksum=sha256:\([a-f0-9]*\) .*/download/$$tag/kubectl-ate-linux-$$arch /kubectl-ate|\1|p" images/substrate-registration/Dockerfile); \
+	  got=$$(gh release view "$$tag" -R agent-substrate/substrate --json assets --jq ".assets[] | select(.name==\"kubectl-ate-linux-$$arch\") | .digest"); \
+	  test "sha256:$$want" = "$$got" || { echo "kubectl-ate $$arch: pinned sha256:$$want, release $$got"; exit 1; }; \
+	done; \
+	digest=$$(sed -n 's/^  digest: //p' charts/substrate-workers/values.yaml); \
+	got=$$(docker buildx imagetools inspect "ghcr.io/agent-substrate/substrate/ateworker-gvisor:$$tag" --format '{{.Manifest.Digest}}'); \
+	test "$$digest" = "$$got" || { echo "worker image $$tag: pinned $$digest, registry $$got"; exit 1; }; \
+	echo "upstream agrees on $$tag $$commit"
 
 # The registration chart must plan the template names and egress hashes that the substrate-actor chart renders.
 # The template name hashes the fields that make the template, listed in the pick of the helper. A field that is not in

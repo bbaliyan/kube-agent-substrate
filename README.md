@@ -1,6 +1,6 @@
 # kube-agent-substrate
 
-Helm charts that install the [Agent Substrate](https://github.com/agent-substrate/substrate) v1.0.1 control plane on a Kubernetes cluster and run actors on it. An actor is a sandboxed process that Substrate can suspend to a snapshot and resume later.
+Helm charts that install the [Agent Substrate](https://github.com/agent-substrate/substrate) v1.1.0 control plane on a Kubernetes cluster and run actors on it. An actor is a sandboxed process that Substrate can suspend to a snapshot and resume later.
 
 ## Charts
 
@@ -87,7 +87,7 @@ The `substrate-actor` and `substrate-registration` releases must be in the same 
 
 ## Install the control plane
 
-The `substrate-install` chart runs one Job that installs the release in `substrate.version` (default `v1.0.1`).
+The `substrate-install` chart runs one Job that installs the release in `substrate.version` (default `v1.1.0`).
 
 ### Values that matter
 
@@ -235,7 +235,7 @@ A value with only spaces counts as empty, and the chart then renders no Bundle a
 
 ### OTLP export
 
-Every control plane component reads the ConfigMap `ate-otel-config` with `envFrom`, and `ate-controller` copies it to the worker pods. Upstream v1.0.1 sets the collector address to a service that exists only on GKE. On other clusters, each component then logs `name resolver error: produced zero addresses` all the time.
+Every control plane component reads the ConfigMap `ate-otel-config` with `envFrom`, and `ate-controller` copies it to the worker pods. Upstream v1.1.0 sets the collector address to a service that exists only on GKE. On other clusters, each component then logs `name resolver error: produced zero addresses` all the time.
 
 | Values | Result |
 |---|---|
@@ -275,7 +275,7 @@ The `substrate-workers` chart renders one WorkerPool in the release namespace. T
 | `pool.name` | the release name | Name of the WorkerPool. The worker pods carry the label `ate.dev/worker-pool=<name>`. |
 | `pool.labels` | `{}` | Labels of the WorkerPool. The `workerSelector` of an actor matches them. |
 | `pool.nodeSelector`, `pool.tolerations` | `{}`, `[]` | Where the worker pods run |
-| `image.tag`, `image.digest` | `v1.0.1` and its digest | The `ateworker-gvisor` image of the release |
+| `image.tag`, `image.digest` | `v1.1.0` and its digest | The `ateworker-gvisor` image of the release |
 | `workers.replicas` | `2` | Number of worker pods |
 | `workers.cpu`, `workers.memory` | `"1"`, `2Gi` | Request and limit of each worker pod |
 | `sandboxClass` | `gvisor` | The only value that the schema accepts |
@@ -313,7 +313,7 @@ Set `observability.enabled` to `true` to render a Prometheus Operator `PodMonito
 - The PodMonitors select the control plane, not the pool. Turn observability on in one release only.
 - The dashboard of the chart, **Agent Substrate**, shows the workers, the actor lifecycle, the snapshots, the router and the API. Two snapshot panels compare a resume from object storage (`latest`) with one from the node (`local`). The second panel shows each phase. Both draw a line at 10 seconds, a typical webhook timeout. The dashboard needs the `app` label that these PodMonitors add. The counts over a long time range are sampled more coarsely, so they can be a few percent low. At 30 days, one measured count was 4 percent low. After a gap in the data, a query compares a counter with its latest value of the 7 days before, or of 1 day for the latency histograms. A series that was away for longer counts its whole value again. That latest value is read in steps of 5 minutes, so after a gap a count can miss, or count twice, up to 5 minutes of events. A series that is away at the start of the range and restarts inside it can read high or low. To leave the dashboard out, set `observability.defaultDashboard` to `false`.
 - The logs dashboard of the chart, **Agent Substrate logs**, reads Loki. It shows errors, a lifecycle timeline for each actor, the restore and checkpoint timing, and the logs of the control plane, the router and its tunnels, egress, the credential provider and the workers. Filter by control plane namespace, pool namespace, component, atespace, actor and text. The pool namespace lists each namespace with a container named `worker`, so narrow it if another app has one. A toggle hides the lines about telemetry that could not be exported. It needs a Loki data source. Each stream needs the labels `namespace`, `pod` and `container`, as the Kubernetes log source of Grafana Alloy sets them. To leave it out, set `observability.logsDashboard` to `false`.
-- Upstream v1.0.1 ships no dashboard. The dashboard ConfigMaps carry the label `grafana_dashboard: "1"`. Change the label name with `observability.dashboardLabel`.
+- Upstream v1.1.0 ships no dashboard. The dashboard ConfigMaps carry the label `grafana_dashboard: "1"`. Change the label name with `observability.dashboardLabel`.
 
 ## Define actors
 
@@ -458,12 +458,12 @@ When upstream publishes a release, Renovate opens one pull request named `substr
 - `SUBSTRATE_TAG` and `SUBSTRATE_COMMIT` in the install Dockerfile and the integration test counter Dockerfile.
 - `SUBSTRATE_TAG`, the two `kubectl-ate` URLs and their SHA256 checksums in the registration Dockerfile. Renovate takes the checksums from the files of the release.
 - `substrate.version` of `substrate-install`.
-- `appVersion` of the three charts that have one.
+- `appVersion` of the two charts that have one.
 
-Renovate does not change the worker image of `substrate-workers`. That image is a value that you set.
+Renovate does not change the worker image of `substrate-workers`. In the same pull request, set `image.tag` to the new release and `image.digest` to the digest of that tag. To read it, run `docker buildx imagetools inspect ghcr.io/agent-substrate/substrate/ateworker-gvisor:<tag>`. `make test-release-pins` fails while any pin names another release. `make verify-release-upstream` checks the pins against the upstream tag, the release files and the worker image in the registry.
 
 1. Read the release notes of the new release.
-2. Wait for the CI jobs `image` and `integration`. The `image` job applies every patch to the manifests of the new release. A patch fails the build if upstream moved what it patches. The job also fails if the `kubectl-ate` binary is not the release and commit of the install image.
+2. Wait for the CI jobs `commit`, `image` and `integration`. The `image` job applies every patch to the manifests of the new release. A patch fails the build if upstream moved what it patches. The job also fails if the `kubectl-ate` binary is not the release and commit of the install image.
 3. Merge the pull request.
 4. After the `publish` job pushes the new images, read their digests (see [Images](#images)).
 5. Follow the steps below to move a cluster to the new release.
@@ -540,7 +540,7 @@ Each workaround, the upstream issue behind it, and what to remove when the issue
 | The Job is a bootstrap owner and passes its own token. It also grants `viewer` and `editor` roles | `kubectl ate` falls back to the shared `ate-client` account, and the access policy has no declarative form | none known | The bootstrap owner entry, and the role list of the schema |
 | The Role covers every pod in `ate-system` | Port-forward RBAC cannot name a pod | none known | The Role |
 | `--preview` in the registration Job | Each template names a snapshot location, which is a preview feature | none known | The flag |
-| The access bindings of the registration Job | Substrate v1.0.1 has no declarative access policy | none known | The `accessBindings` value |
+| The access bindings of the registration Job | Substrate v1.1.0 has no declarative access policy | none known | The `accessBindings` value |
 | The `examples/onprem/` values and the cluster requirements page | Upstream ships no profile for self-managed clusters | #1782 (not verified) | The examples |
 | RustFS with large multipart uploads, verified with one multipart snapshot only | Large sparse uploads can fail | #3921 (not verified) | The note, once a check covers 64 to 128 MiB and parallel uploads |
 

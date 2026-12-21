@@ -1,0 +1,4 @@
+# expect: at '/storage/profile'
+# Input that the chart must refuse.
+storage:
+  profile: unknown

@@ -1,0 +1,5 @@
+# One valid change of one install input.
+resources:
+  requests:
+    cpu: 200m
+    memory: 512Mi

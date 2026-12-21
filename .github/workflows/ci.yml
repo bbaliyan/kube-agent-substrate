@@ -24,6 +24,7 @@ jobs:
           fetch-depth: 0
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: make test-commit BASE_REF=${{ github.event.pull_request.base.sha || github.event.before }}
+      - run: make -C tests/image-provenance test
 
   # Builds the install image and runs the patch steps on it. Nothing is pushed.
   image:
@@ -33,6 +34,9 @@ jobs:
       - run: make test-image
       - run: make image PLATFORM=linux/arm64 IMAGE=substrate-install:arm64
       - run: make test-image-registration
+      - run: make verify-release-upstream
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: make image-registration PLATFORM=linux/arm64 REGISTRATION_IMAGE=substrate-registration:arm64
 
   # Installs Substrate on a kind cluster, registers a sample actor and checks that it suspends
@@ -58,6 +62,14 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # The verify step needs the commit in the image labels and in the provenance attestation.
+    # CHECK_DIRTY marks a changed checkout. The Buildx default provenance is mode=min,
+    # which holds no build arguments.
+    env:
+      BUILDX_GIT_INFO: "1"
+      BUILDX_GIT_LABELS: "1"
+      BUILDX_GIT_CHECK_DIRTY: "1"
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -66,5 +78,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: make publish IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-install:main-${GITHUB_SHA::7} | tee -a "$GITHUB_STEP_SUMMARY"
-      - run: make publish-registration REGISTRATION_IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-registration:main-${GITHUB_SHA::7} | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: make publish IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-install:main-${GITHUB_SHA::7}
+      - run: make publish-registration REGISTRATION_IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-registration:main-${GITHUB_SHA::7}
+      # The summary names an image only after both images pass.
+      - run: |
+          install=$(make -s -C tests/image-provenance verify METADATA=/tmp/publish-metadata.json IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-install COMMIT="$GITHUB_SHA" SOURCE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          registration=$(make -s -C tests/image-provenance verify METADATA=/tmp/publish-registration-metadata.json IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-registration COMMIT="$GITHUB_SHA" SOURCE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          printf 'Verified images of commit %s:\n\n- `%s`\n- `%s`\n' "$GITHUB_SHA" "$install" "$registration" >> "$GITHUB_STEP_SUMMARY"

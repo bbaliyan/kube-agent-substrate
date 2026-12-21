@@ -1,0 +1,5 @@
+# One valid change of one install input.
+config:
+  atenet:
+    egress:
+      upstreamCABundleConfigMap: egress-roots

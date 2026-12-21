@@ -77,15 +77,25 @@ expect() {
     sleep 3
   done
 }
+# Runs the fetch in "$@" after the status page shows the policy. A transport error or a 503 returns 1, so the
+# caller retries. Any other result than the wanted one is wrong enforcement and stops the run.
+enforced() {
+  "$@" && return 0
+  case "$(jq -r '.status // ""' <<<"$answer" 2>/dev/null)" in "" | 503) return 1 ;; esac
+  fail "wrong enforcement by the gateway: $(last_status)"
+}
+# Set by apply_policy. Empty before the first change of the policy.
+policy_changed_at=
+since_policy() { [ -z "$policy_changed_at" ] || echo ", $((SECONDS - policy_changed_at)) seconds after the policy change"; }
 expect_denied() {
-  expect 300 "$1: the gateway denies the credential request with 403" fetch_status "$origin_a" 403 "$placeholder"
-  grep -qF -- "$token" <<<"$answer" && fail "$1: the denied answer holds the credential"
+  expect 300 "$1: the gateway denies the credential request with 403" enforced fetch_status "$origin_a" 403 "$placeholder"
+  [[ "$answer" != *"$token"* ]] || fail "$1: the denied answer holds the credential"
   denied=$((denied + 1))
-  log "$1: denied with 403"
+  log "$1: denied with 403$(since_policy)"
 }
 expect_allowed() {
-  expect 300 "$1: the origin receives the injected credential" fetch_injected
-  log "$1: the origin received the injected credential in place of the value of the actor"
+  expect 300 "$1: the origin receives the injected credential" enforced fetch_injected
+  log "$1: the origin received the injected credential in place of the value of the actor$(since_policy)"
 }
 
 step "Verify credential injection: deny before the grant, allow, revoke and malformed policy, on one provider pod"
@@ -98,10 +108,11 @@ revoke=$'policies: []\n'
 malformed=$'policies:\n- atespace: egress\n  allowedNamespace: [egress-secrets]\n'
 # Sets the policy, waits until the provider shows it, and logs the time.
 apply_policy() {
-  local what="$1" policy="$2" granted="$3" error="$4" changed_at=$SECONDS
+  local what="$1" policy="$2" granted="$3" error="$4"
+  policy_changed_at=$SECONDS
   set_policy "$policy"
   wait_for 300 "the provider shows $what" policy_is "$granted" "$error"
-  log "$what: on the status page after $((SECONDS - changed_at)) seconds"
+  log "$what: on the status page after $((SECONDS - policy_changed_at)) seconds"
   provider_unchanged || fail "the provider pod $provider changed during: $what"
 }
 policy_is false false || fail "the provider starts with another policy than the empty one: $(policy_state)"
@@ -125,12 +136,13 @@ step "Verify the trust of the gateway: untrusted issuer, rotation and a mixed bu
 gateway_log_has_refusal() {
   kubectl -n ate-system logs "pod/$gateway" -c envoy --since-time="$2" | grep -F "$1" | grep CERTIFICATE_VERIFY_FAILED >/dev/null
 }
+# A 503 can have another cause, so one try needs both the status and the log line.
+certificate_refused() { fetch_status "$1" 503 && gateway_log_has_refusal "$1" "$2"; }
 # The gateway refuses the certificate of the origin, and its log gives that reason.
 expect_untrusted() {
   local host="$1" since
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  expect 120 "the gateway refuses the certificate of $host with 503" fetch_status "$host" 503
-  wait_for 90 "the gateway log gives a certificate error for $host" gateway_log_has_refusal "$host" "$since"
+  expect 120 "the gateway refuses the certificate of $host with 503 and logs a certificate error" certificate_refused "$host" "$since"
   log "$host: refused with 503 and CERTIFICATE_VERIFY_FAILED"
 }
 # Replaces the bundle, waits for the file in the gateway, then restarts the origins. Without the restart the gateway
@@ -168,16 +180,21 @@ gateway_unchanged || fail "the gateway pod $gateway changed during the trust ste
 log "gateway pod $gateway ($gateway_uid) did not restart"
 
 step "Verify that no log holds the credential"
+# The logs stay in a variable and the match is a shell builtin: no file and no command argument holds the credential.
+scan_log() {
+  local content
+  content="$(kubectl -n "$1" logs "$2" --all-containers --tail=-1 2>&1)" || fail "no logs of $2"
+  [[ "$content" != *"$token"* ]] || fail "a log of $2 holds the credential"
+}
+scan_pods() {
+  local namespace="$1" pods pod
+  shift
+  pods="$(kubectl -n "$namespace" get pods "$@" -o name)"
+  [ -n "$pods" ] || fail "no pod in $namespace ($*), so no log was read"
+  for pod in $pods; do scan_log "$namespace" "$pod"; done
+}
 for app in atenet-egress k8s-credential-provider atenet-router atelet; do
-  pods="$(kubectl -n ate-system get pods -l "app=$app" -o name)"
-  [ -n "$pods" ] || fail "no pod with the label app=$app, so its log was not read"
-  for pod in $pods; do
-    kubectl -n ate-system logs "$pod" --all-containers --tail=-1 >"$tmp/scan.log" || fail "no logs of $pod"
-    if grep -qF -- "$token" "$tmp/scan.log"; then
-      rm -f "$tmp/scan.log"
-      fail "a log of $pod holds the credential"
-    fi
-  done
+  scan_pods ate-system -l "app=$app"
 done
-rm -f "$tmp/scan.log"
-log "no log of the gateway, the provider, the router or atelet holds the credential"
+scan_pods harness-workers
+log "no log of the gateway, the provider, the router, atelet or the workers holds the credential"

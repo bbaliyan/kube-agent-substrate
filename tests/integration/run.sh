@@ -116,11 +116,12 @@ diagnose() {
   for job in $(kubectl -n "$release_ns" get jobs -o name 2>/dev/null); do
     kubectl -n "$release_ns" logs "$job" --all-containers --tail=-1 >"$logs/$(basename "$job").log" 2>&1 || true
   done
-  for ns in ate-system; do
-    for pod in $(kubectl -n "$ns" get pods -o name 2>/dev/null); do
-      kubectl -n "$ns" logs "$pod" --all-containers --tail=200 >"$logs/$(basename "$pod").log" 2>&1 || true
+  # A log of the gateway test can hold its credential, so that mode saves and prints no log of these pods.
+  if [ "${GATEWAY:-0}" != 1 ]; then
+    for pod in $(kubectl -n ate-system get pods -o name 2>/dev/null); do
+      kubectl -n ate-system logs "$pod" --all-containers --tail=200 >"$logs/$(basename "$pod").log" 2>&1 || true
     done
-  done
+  fi
   log "Pods that are not ready:"
   kubectl get pods -A --no-headers 2>/dev/null | awk '$4!="Running" && $4!="Completed"' | head -20 || true
   for f in "$logs"/*.log; do
@@ -292,18 +293,21 @@ digest_of() {
   done
   cat "$logs/push-$1.log" >>"$logs/push.log"
   { docker ps -a --filter "id=$registry_id"; docker port "$registry_id"; curl -sv -m 5 "http://$push_base/v2/"; docker logs --tail 5 "$registry_id"; } >>"$logs/push.log" 2>&1 || true
-  tail -20 "$logs/push.log"
-  fail "docker push of $1 failed three times"
+  # To stderr: the caller captures stdout.
+  tail -20 "$logs/push.log" >&2
+  fail "docker push of $1 failed three times" >&2
 }
+is_digest() { [[ "$1" =~ ^sha256:[0-9a-f]{64}$ ]]; }
 install_digest="$(digest_of substrate-install)"
 registration_digest="$(digest_of substrate-registration)"
-[ -n "$install_digest" ] && [ -n "$registration_digest" ] || fail "a push gave no digest (see $logs/push.log)"
+is_digest "$install_digest" && is_digest "$registration_digest" || fail "a push gave no valid digest (see $logs/push.log)"
 log "install $install_digest registration $registration_digest"
 # Pushes a sample image and prints the reference that the nodes pull.
 push_sample() {
   local digest
-  digest="$(digest_of "$1")"
-  [ -n "$digest" ] || fail "the push of $1 gave no digest (see $logs/push.log)"
+  # Bash does not apply errexit inside a command substitution, so the failure is passed on here.
+  digest="$(digest_of "$1")" || exit 1
+  is_digest "$digest" || fail "the push of $1 gave no valid digest (see $logs/push.log)" >&2
   printf '%s/%s@%s\n' "$cluster_base" "$1" "$digest"
 }
 if [ "${GATEWAY:-0}" = 1 ]; then
@@ -490,7 +494,6 @@ docker cp "$cid:/usr/local/bin/kubectl-ate" "$tmp/kubectl-ate" >/dev/null
 docker rm "$cid" >/dev/null
 export PATH="$tmp:$PATH"
 
-actors_args=(-f "$here/actors-values.yaml" --set "actors[0].image=$counter_image")
 install_actor() {
   helm upgrade --install substrate-actor charts/substrate-actor -n "$release_ns" "${actors_args[@]}" "$@" >>"$logs/helm-actor.log" 2>&1
 }
@@ -520,6 +523,8 @@ if [ "${GATEWAY:-0}" = 1 ]; then
   printf '%s\n' "${timings[@]}" >"$logs/timings.txt"
   exit 0
 fi
+
+actors_args=(-f "$here/actors-values.yaml" --set "actors[0].image=$counter_image")
 
 step "Register the sample actor with the substrate-registration chart"
 install_actor || fail "the substrate-actor chart did not install"

@@ -25,7 +25,10 @@ calls="$work/calls.txt"
 #   FAKE_LATE_NODES              node ids that the label shows after a kind create that failed (a late collision)
 #   FAKE_NODES_CAPTURE           node ids that the label shows after a kind create that succeeded: the first lookup
 #   FAKE_NODES_CLEANUP           the same for the later lookups. If unset, they show FAKE_NODES_CAPTURE.
-for tool in kubectl helm jq curl openssl make; do
+#   FAKE_REGISTRY_IP             the address of the registry. Without it, the run fails right after kind create.
+#   FAKE_PUSH_FAILS              docker push of this image fails
+#   FAKE_PUSH_DIGEST             the digest that docker push reports
+for tool in kubectl helm jq curl openssl make sleep; do
   printf '#!/bin/sh\necho "%s $*" >>"$CALLS"\n' "$tool" >"$bin/$tool"
 done
 cat >"$bin/docker" <<'EOF'
@@ -52,6 +55,11 @@ case "$1" in
   create) [ -z "$FAKE_CREATE_FAILS" ] || exit 1; echo fake-registry-id ;;
   start) [ -z "$FAKE_START_FAILS" ] || exit 1 ;;
   port) echo "127.0.0.1:5001" ;;
+  inspect) echo "$FAKE_REGISTRY_IP" ;;
+  exec) [ "$2" != -i ] || cat >/dev/null ;;
+  push)
+    case "$2" in *"/$FAKE_PUSH_FAILS:"*) exit 1 ;; esac
+    echo "tag: digest: $FAKE_PUSH_DIGEST size: 1" ;;
 esac
 exit 0
 EOF
@@ -82,7 +90,7 @@ run() {
   : >"$calls"
   if env -i PATH="$bin:$PATH" HOME="$work" TMPDIR="$work" CALLS="$calls" STATE="$work/state-$runs" KIND="$bin/kind" \
     FAKE_CLUSTER= FAKE_REGISTRY= FAKE_PS_FAILS= FAKE_CREATE_FAILS= FAKE_START_FAILS= FAKE_KIND_CREATE_OK= \
-    FAKE_LATE_NODES= FAKE_NODES_CAPTURE= "$@" \
+    FAKE_LATE_NODES= FAKE_NODES_CAPTURE= FAKE_REGISTRY_IP= FAKE_PUSH_FAILS= FAKE_PUSH_DIGEST= "$@" \
     bash tests/integration/run.sh >"$out" 2>&1; then
     echo "FAIL $name: run.sh succeeded"
     failures=$((failures + 1))
@@ -275,6 +283,32 @@ check $n 'the message names a cluster that was not created' not said 'the cluste
 n=keep-early-failure-names-nothing
 run $n KEEP_CLUSTER=1 FAKE_CREATE_FAILS=1
 check $n 'the message names a cluster or a registry that was not created' not said 'the (cluster|registry) substrate-int'
+
+# --- The gateway run saves no pod log, which could hold its credential ---
+
+n=ordinary-failure-reads-pod-logs
+run $n FAKE_KIND_CREATE_OK=1 FAKE_NODES_CAPTURE=fake-node-1
+check $n 'the pod logs were not diagnosed' called '^kubectl -n ate-system get pods -o name'
+
+n=gateway-failure-reads-no-pod-logs
+run $n GATEWAY=1 FAKE_KIND_CREATE_OK=1 FAKE_NODES_CAPTURE=fake-node-1
+check $n 'the failure was not diagnosed' called '^kubectl get pods'
+check $n 'the pod logs were read' not_called '^kubectl -n ate-system (get pods -o name|logs)'
+
+# --- A push that fails or gives a bad digest stops the run ---
+
+good=sha256:$(printf '%064d' 0)
+pushing=(GATEWAY=1 FAKE_KIND_CREATE_OK=1 FAKE_NODES_CAPTURE=fake-node-1 FAKE_REGISTRY_IP=10.0.0.2)
+
+n=failed-sample-push-stops-the-run
+run $n "${pushing[@]}" FAKE_PUSH_DIGEST="$good" FAKE_PUSH_FAILS=probe
+check $n 'no message about the failed push' said 'FAIL: docker push of probe failed three times'
+check $n 'the run continued' not_called '^kubectl create namespace'
+
+n=short-digest-stops-the-run
+run $n "${pushing[@]}" FAKE_PUSH_DIGEST=sha256:abc
+check $n 'no message about the digest' said 'a push gave no valid digest'
+check $n 'the run continued' not_called '^kubectl create namespace'
 
 if [ "$failures" -ne 0 ]; then
   echo "isolation test: $failures check(s) failed"

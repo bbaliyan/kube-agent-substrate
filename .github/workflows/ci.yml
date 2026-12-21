@@ -62,6 +62,14 @@ jobs:
     permissions:
       contents: read
       packages: write
+    # The verify step needs the commit in the image labels and in the provenance attestation.
+    # CHECK_DIRTY marks a changed checkout. The Buildx default provenance is mode=min,
+    # which holds no build arguments.
+    env:
+      BUILDX_GIT_INFO: "1"
+      BUILDX_GIT_LABELS: "1"
+      BUILDX_GIT_CHECK_DIRTY: "1"
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -70,15 +78,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # BUILDX_GIT_LABELS puts the commit on the image. CHECK_DIRTY marks a changed checkout.
       - run: make publish IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-install:main-${GITHUB_SHA::7}
-        env:
-          BUILDX_GIT_LABELS: "1"
-          BUILDX_GIT_CHECK_DIRTY: "1"
       - run: make publish-registration REGISTRATION_IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-registration:main-${GITHUB_SHA::7}
-        env:
-          BUILDX_GIT_LABELS: "1"
-          BUILDX_GIT_CHECK_DIRTY: "1"
       # The summary names an image only after both images pass.
       - run: |
           install=$(make -s -C tests/image-provenance verify METADATA=/tmp/publish-metadata.json IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-install COMMIT="$GITHUB_SHA" SOURCE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")

@@ -1,0 +1,33 @@
+# The probe actor of the gateway test. Both the substrate-actor and the substrate-registration release use this file.
+# gateway.sh sets actors[0].image to the probe image that run.sh pushed.
+# The actor resolves only the names that the policy lists, so each origin has both forms of its name.
+snapshotStorageLocation: s3://snapshots/actors
+actors:
+  - name: egress-probe
+    atespace: egress
+    command: [/probe]
+    # The probe then trusts the CA of the gateway, which signs the certificate that the actor sees.
+    env:
+      SSL_CERT_FILE: /run/ate/egress-trust-bundle/trust-bundle.pem
+    egressTrustBundle: true
+    workerSelector:
+      workload: counter
+    resources:
+      cpuMillicores: 1000
+      memoryBytes: 536870912
+    wakeupProbe:
+      path: /healthz
+      port: 80
+    egress:
+      - protocol: https
+        hostnames: [origin-a.egress-origins.svc, origin-a.egress-origins.svc.cluster.local]
+        credential:
+          header: Authorization
+          prefix: "Bearer "
+          credentialUri: ate-secret://k8s.io/default/egress-secrets/api-token/token
+      - protocol: https
+        hostnames:
+          - origin-b.egress-origins.svc
+          - origin-b.egress-origins.svc.cluster.local
+          - origin-untrusted.egress-origins.svc
+          - origin-untrusted.egress-origins.svc.cluster.local

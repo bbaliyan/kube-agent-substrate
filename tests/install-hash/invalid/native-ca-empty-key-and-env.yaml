@@ -1,0 +1,9 @@
+# expect: a key in the install file wins
+# Input that the chart must refuse: an explicitly empty key next to the environment variable.
+config:
+  atenet:
+    egress:
+      upstreamCABundleConfigMap: ""
+env:
+  - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+    value: egress-roots

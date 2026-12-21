@@ -1,0 +1,4 @@
+# One valid change of one install input: the native bundle through the environment of ate-setup.
+env:
+  - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+    value: egress-roots

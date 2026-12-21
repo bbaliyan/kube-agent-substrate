@@ -1,0 +1,4 @@
+# expect: at '/image/digest'
+# Input that the chart must refuse.
+image:
+  digest: ""

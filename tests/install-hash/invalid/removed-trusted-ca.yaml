@@ -1,0 +1,7 @@
+# expect: egress.trustedCaPem was removed
+# Input that the chart must refuse: the removed inline CA.
+egress:
+  trustedCaPem: |
+    -----BEGIN CERTIFICATE-----
+    TESTPEM
+    -----END CERTIFICATE-----

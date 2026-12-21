@@ -18,12 +18,12 @@
 ARG RUNTIME_IMAGE=debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 
 FROM scratch AS tools-amd64
-ADD --checksum=sha256:4e0ae7354d34a58bc094b7d9eb640f759d34300cbc23ee5cdbe3f9e7e06ab35b --chmod=755 https://github.com/agent-substrate/substrate/releases/download/v1.0.1/kubectl-ate-linux-amd64 /kubectl-ate
+ADD --checksum=sha256:249ad8d16424c61bc03a941f47212de70288a212407b95084d058532bced320e --chmod=755 https://github.com/agent-substrate/substrate/releases/download/v1.1.0/kubectl-ate-linux-amd64 /kubectl-ate
 ADD --checksum=sha256:b1c22172dd303f3be49e935aa56aa48a8b7a46e0bc838b4997d3bb451495870f --chmod=755 https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64 /jq
 ADD --checksum=sha256:2e0c54ba696afd0df1e899e4344fa63d53d73107f9ac08173314d9be85bc76fd --unpack=true https://github.com/stunnel/static-curl/releases/download/8.23.0-1/curl-linux-x86_64-musl-8.23.0-1.tar.xz /curl-release/
 
 FROM scratch AS tools-arm64
-ADD --checksum=sha256:e202c6b9b655a24f4df65daf8c78695725ef32edc28854ae06bb9667943f116c --chmod=755 https://github.com/agent-substrate/substrate/releases/download/v1.0.1/kubectl-ate-linux-arm64 /kubectl-ate
+ADD --checksum=sha256:82f06112165fc7256b7721fbced6b10bce70caa815ff6e85c4d34e52cc0aeca0 --chmod=755 https://github.com/agent-substrate/substrate/releases/download/v1.1.0/kubectl-ate-linux-arm64 /kubectl-ate
 ADD --checksum=sha256:8b85c817833814ddca00a144c33705546355afccf0cf39b188f3cdb48b852309 --chmod=755 https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-arm64 /jq
 ADD --checksum=sha256:e20f26e5b87c1883608f286f86bdabf39d3b8556e8a8e75dfe205e14bd206199 --unpack=true https://github.com/stunnel/static-curl/releases/download/8.23.0-1/curl-linux-aarch64-musl-8.23.0-1.tar.xz /curl-release/
 
@@ -37,7 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 
 FROM ${RUNTIME_IMAGE}
 # renovate: datasource=github-tags depName=agent-substrate/substrate
-ARG SUBSTRATE_TAG=v1.0.1
+ARG SUBSTRATE_TAG=v1.1.0
 LABEL org.opencontainers.image.source="https://github.com/bbaliyan/kube-agent-substrate" \
       org.opencontainers.image.description="Registers actors in Agent Substrate ${SUBSTRATE_TAG}" \
       org.opencontainers.image.licenses="Apache-2.0"

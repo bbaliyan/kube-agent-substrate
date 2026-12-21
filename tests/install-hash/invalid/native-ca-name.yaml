@@ -1,0 +1,6 @@
+# expect: at '/config/atenet/egress/upstreamCABundleConfigMap'
+# Input that the chart must refuse.
+config:
+  atenet:
+    egress:
+      upstreamCABundleConfigMap: Egress_Roots

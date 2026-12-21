@@ -21,7 +21,7 @@
 # cluster is ours only after kind create succeeds and exactly one node container carries the label of the cluster.
 # That container id is recorded. If kind create fails, the run does not delete or diagnose anything by the cluster
 # name, because a late collision cannot be told from a partial create. Kind removes what it created on a failure, and
-# a node container that remains must be verified and removed by hand. At the end the run deletes the cluster only if
+# manual cleanup requires proof that this run created the node. At the end the run deletes the cluster only if
 # the label still names the recorded container and no other. Any doubt skips the deletion and says so.
 # tests/integration/isolation-test.sh verifies all of this with mocked tools.
 set -euo pipefail
@@ -96,7 +96,7 @@ delete_cluster_if_ours() {
   if current="$(cluster_node_ids)" && [ "$current" = "$node_id" ]; then
     "$kind_bin" delete cluster --name "$cluster" >/dev/null 2>&1 || log "kind could not delete the cluster $cluster. Verify that it is gone."
   else
-    log "Did not delete the cluster $cluster. The node containers with its label are not the one that this run created ($node_id), or docker could not list them. Verify them and delete the cluster yourself."
+    log "Did not delete the cluster $cluster. The node containers with its label are not the one that this run created ($node_id), or docker could not list them. Leave the cluster intact unless you can confirm this run created every node."
   fi
 }
 
@@ -182,10 +182,10 @@ done
 # A failed docker call is not an empty answer: the run cannot tell that the names are free, so it stops.
 found="$(cluster_node_ids)" || fail "docker could not list the containers, so the run cannot tell that the cluster name $cluster is free"
 [ -z "$found" ] ||
-  fail "a kind cluster named $cluster already exists. This run does not delete it. Set KIND_CLUSTER_NAME to another name, or delete that cluster yourself."
+  fail "a kind cluster named $cluster already exists. This run does not delete it. Set KIND_CLUSTER_NAME to another name."
 found="$(docker ps -a -q --filter "name=^/$registry_name\$")" || fail "docker could not list the containers, so the run cannot tell that the name $registry_name is free"
 [ -z "$found" ] ||
-  fail "a container named $registry_name already exists. This run does not delete it. Set KIND_CLUSTER_NAME to another name, or remove that container yourself."
+  fail "a container named $registry_name already exists. This run does not delete it. Set KIND_CLUSTER_NAME to another name."
 
 # --- Cluster -----------------------------------------------------------------
 
@@ -239,12 +239,12 @@ step "Create the kind cluster"
 # the same name looks the same as a partial create. Kind removes what it created on a failure.
 if ! "$kind_bin" create cluster --name "$cluster" --image "$(pinned kindNodeImage)" --config "$here/kind-config.yaml" --wait 180s >"$logs/kind.log" 2>&1; then
   tail -n 15 "$logs/kind.log" || true
-  fail "kind did not create the cluster $cluster. The run deletes nothing by that name. If a container named $cluster-control-plane remains, verify that it is not yours and remove it yourself."
+  fail "kind did not create the cluster $cluster. The run deletes nothing by that name. If a container named $cluster-control-plane remains, remove it only if you can confirm this run created it."
 fi
 # The cluster is ours only if exactly one node container carries its label. Record that container.
-nodes="$(cluster_node_ids)" || fail "kind created the cluster $cluster, but docker could not list its node. The run deletes nothing. Verify the cluster and delete it yourself."
+nodes="$(cluster_node_ids)" || fail "kind created the cluster $cluster, but docker could not list its node. The run deletes nothing. Leave the cluster intact until you can verify node ownership."
 [ -n "$nodes" ] && [ "$(printf '%s\n' "$nodes" | wc -l | tr -d ' ')" = 1 ] ||
-  fail "kind created the cluster $cluster, but the label of the cluster does not name exactly one node container ($(printf '%s' "$nodes" | tr '\n' ' ')). The run deletes nothing. Verify them and delete the cluster yourself."
+  fail "kind created the cluster $cluster, but the label of the cluster does not name exactly one node container ($(printf '%s' "$nodes" | tr '\n' ' ')). The run deletes nothing. Leave the cluster intact unless you can confirm this run created every node."
 node_id="$nodes"
 cluster_created=1
 node="$cluster-control-plane"

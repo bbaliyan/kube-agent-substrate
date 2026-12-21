@@ -199,6 +199,7 @@ check $n 'a cluster was deleted after a failed create' not_called '^kind delete'
 check $n 'the failed create was diagnosed in a cluster' not_called '^kubectl '
 check $n 'the run used a node that it never recorded' not_called '^docker exec'
 check $n 'no message about the residual node' said 'kind did not create the cluster substrate-int.*deletes nothing by that name.*substrate-int-control-plane'
+check $n 'missing ownership warning' said 'remove it only if you can confirm this run created it'
 
 n=late-collision-after-failed-create
 run $n FAKE_LATE_NODES=somebody-elses-node

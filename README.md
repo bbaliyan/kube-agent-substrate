@@ -279,7 +279,7 @@ A change to the ConfigMap does not change the install hash, so no new Job runs a
 
 Anyone who holds a CA in the bundle can issue a certificate that the gateway accepts for any host name.
 
-What is verified without a cluster: the render of both profiles, the schema, the refused inputs, that the OTLP hash stays, and that the manifest of the release keeps what the native patch of `ate-setup` replaces (`make test-image`). `make test-integration` installs with a test CA bundle in a ConfigMap. In its kind cluster it then verifies the mount, and that a rotated bundle and a malformed bundle reach the running gateway pod without a restart. It records the time until the rotation arrives. It does not send a request to an origin: the gateway still has no check for a signed origin, an untrusted issuer and public roots together.
+What is verified without a cluster: the render of both profiles, the schema, the refused inputs, that the OTLP hash stays, and that the manifest of the release keeps what the native patch of `ate-setup` replaces (`make test-image`). `make test-integration` installs with a test CA bundle in a ConfigMap. In its kind cluster it then verifies the mount, and that a rotated bundle and a malformed bundle reach the file in the running gateway pod without a restart. It records the time until the rotation arrives. It does not send a request to an origin: no check yet covers a signed origin, an untrusted issuer and public roots together.
 
 ### OTLP export
 
@@ -530,6 +530,26 @@ To lose no work, run step 0 first. If an actor is running, suspend it with a syn
 
 If an actor crashes, the registration Job reverts it to its last snapshot. The actor keeps its identity and its volumes. Work since that snapshot is lost. Do not change `postgres.storage` on an installed cluster.
 
+### Move from `egress.trustedCaPem`
+
+The native setting is made for a clean install. This chart does not move a running install in place, and nothing here promises that it can. An earlier chart version made the CA input `egress.trustedCaPem`. The current chart removes it and fails the render if it finds it.
+
+If a cluster uses `egress.trustedCaPem`, keep it on the earlier chart version and the earlier release pins. Do not upgrade until you have provisioned the replacement:
+
+1. Create a new ConfigMap in `ate-system` with the public roots and your CA, in the key `ca.crt`. Give it a name that is not `egress-ca-bundle`. Build it on its own, for example with a second trust-manager `Bundle` that has another name.
+2. Verify that the key holds only PEM certificates, and that it holds the public roots as well as your CA.
+3. Remove `egress.trustedCaPem` from the values and set `config.atenet.egress.upstreamCABundleConfigMap` to the new ConfigMap.
+4. Run `helm upgrade`.
+
+Warning: the earlier chart made a trust-manager `Bundle` and a ConfigMap, both named `egress-ca-bundle`, and a patch that mounted that ConfigMap in the gateway. If you delete the `Bundle` or the ConfigMap before the gateway has a new roots file, a new gateway pod cannot start, because its volume is missing. Helm can remove the `Bundle` when the upgrade no longer renders it. So the replacement must exist and be verified first. Delete the old `Bundle` and ConfigMap only after the gateway pod runs with the new bundle.
+
+If the install Job fails:
+
+1. Read the log of the Job. If the check of `ate-setup` named the ConfigMap, fix the ConfigMap. The check runs before `ate-setup` applies anything, so the running control plane is unchanged.
+2. Run `helm upgrade` again with the same values.
+3. If the Job failed after it applied the gateway, the gateway has only the public roots until a good run. Requests to servers behind your CA fail with a 503. Fix the cause and run `helm upgrade` again.
+4. If you must restore the earlier state at once, run `helm rollback` to the earlier revision. This path is not verified here.
+
 ## Checks
 
 | Command | Where | What it verifies |
@@ -537,26 +557,31 @@ If an actor crashes, the registration Job reverts it to its last snapshot. The a
 | `make test-commit` | the kube-devenv image | YAML lint, chart lint and render with `kubeconform`, unit tests, the registration script against stubs, the template name contract, the `examples/onprem/` values and a secret scan |
 | `make test-image` | a host with Docker, `helm` and `awk` | Builds the install image and applies the patches to the real release manifests: the credential provider patch, the storage profile of each `ci` values file, the atelet SELinux patch, the Postgres sizing, the `patch-egress` step and the `patch-credential-provider` step |
 | `make test-image-registration` | a host with Docker | Builds the registration image, runs its tools and verifies the release and commit of `kubectl-ate` |
-| `make test-integration` | a host with Docker, `kubectl`, `helm`, `jq` and `curl` | The full lifecycle on kind |
+| `make test-integration` | a host with Docker, `kubectl`, `helm`, `jq`, `curl` and `openssl` | The full lifecycle on kind |
 
 CI runs all four. The render checks do not prove that an install works.
 
 `tests/otel-provider/test-image.sh` is the `patch-credential-provider` part of `make test-image`. It runs the step in the install image on the real `k8s-credential-provider.yaml`. It verifies that the hash lands on the Deployment, that it follows the `otlp` values only, that the policy mount stays, and that the step fails with its message if the manifest drops the Deployment or the `envFrom`.
 
-`tests/egress-ca/test-image.sh` is the `patch-egress` part of `make test-image`. It renders the step with an OTLP setting and the native bundle, and runs it in the install image on the real `atenet-egress.yaml`. It verifies three things:
+`tests/egress-ca/test-image.sh` is the `patch-egress` part of `make test-image`. It renders the step with an OTLP setting and the native bundle, and runs it in the install image on the real `atenet-egress.yaml`. It verifies four things:
 
-- The bundle is mounted, and the marker `#ATE_EGRESS_INJECT_FLAGS` stays once, at the indent of the flags.
-- The markers and placeholders that `ate-setup` replaces later are still there.
-- The step fails, and leaves the manifest unchanged, if the manifest no longer reads the CA file or the marker is missing.
+- The OTLP hash lands on the gateway once, and the marker `#ATE_EGRESS_INJECT_FLAGS` stays once, at the indent of the flags.
+- The markers and placeholders that `ate-setup` replaces later are still there, and so are the upstream validation file `sds-egress-upstream-validation.yaml` and the `envoy` container that the native bundle patch of `ate-setup` replaces.
+- The kinds of the manifest and the root file name do not change.
+- The step fails, and leaves the manifest unchanged, if the marker is missing.
+
+The test does not mount a bundle and does not run the patch of `ate-setup`. `make test-integration` covers the mount.
+
+`make test-gateway-pod` tests the filter that the integration test uses to pick one gateway pod. It needs only `jq`.
 
 ### Integration test
 
-`make test-integration` builds the images, starts a local registry and a one-node kind cluster, and runs the charts. Set `KEEP_CLUSTER=1` to keep the cluster after the run. The files are in `tests/integration/`.
+`make test-integration` builds the images, starts a local registry and a one-node kind cluster, and runs the charts. Set `KEEP_CLUSTER=1` to keep the cluster after the run. The files are in `tests/integration/`. It needs `docker`, `kubectl`, `helm`, `jq`, `curl` and `openssl`, and it stops at the start if one is missing.
 
 It verifies:
 
 - The install with the `s3-compatible` profile and RustFS, and a repeat install that changes nothing. The test creates `ate-system` first and sets `createNamespace: false`. Only the unit tests cover `createNamespace: true`.
-- The native CA bundle of the egress gateway: the mount, a rotation and a malformed update on the running pod.
+- The native CA bundle of the egress gateway, on one gateway pod that the test selects: the mount, the projected file after a rotation, and the file after a malformed update. The pod must stay the same. The test does not verify what Envoy trusts, so it asserts no rejection of a malformed bundle by Envoy. It writes the Envoy log to the log directory.
 - A worker pool, and the SELinux admission policy on the worker pods. kind does not enforce SELinux, so the test verifies only the patch.
 - The registration of one actor, and a repeat run that changes nothing.
 - Resume, suspend and a restore from RustFS after the node-local snapshot is dropped. The snapshot uploads as a multipart object.

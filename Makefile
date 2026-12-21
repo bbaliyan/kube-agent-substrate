@@ -7,7 +7,7 @@
 #   REGISTRATION_IMAGE  name of the registration image, for image-registration and test-image-registration
 #   PLATFORM  target platform of image, such as linux/arm64; empty builds for this host
 #
-# image, test-image and test-integration need Docker. Run them on the host, not in the devenv image.
+# image, test-image and test-integration need Docker. test-integration also needs kubectl, helm, jq, curl and openssl. Run them on the host, not in the devenv image.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -19,9 +19,9 @@ REGISTRATION_IMAGE ?= substrate-registration:local
 PLATFORM ?=
 export REQUIRE_SIGNOFF := 0
 
-.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
+.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-gateway-pod verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
 
-test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-examples commit-messages
+test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-gateway-pod test-examples commit-messages
 
 test-fast: secrets
 
@@ -117,6 +117,27 @@ test-install-hash:
 	  refused=$$((refused + 1)); \
 	done; \
 	echo "install hash is stable, $$changes changes of inputs give another name and $$refused invalid inputs fail with their error"
+
+# The filter that the integration test uses to pick its egress gateway pod. Each file ok-* in
+# tests/integration/gateway-pod must give one pod, with the name that the file holds. Each file fail-* must make the
+# filter fail with its message. An empty set of files fails.
+test-gateway-pod:
+	set -e; \
+	ok=0; refused=0; \
+	for file in tests/integration/gateway-pod/ok-*.json; do \
+	  test -f "$$file" || { echo "no fixture: $$file"; exit 1; }; \
+	  out=$$(jq -ce -f tests/integration/gateway-pod.jq "$$file") || { echo "the filter refuses $$file"; exit 1; }; \
+	  want=$$(jq -r '.items | map(select(.metadata.deletionTimestamp == null)) | .[0].metadata.name' "$$file"); \
+	  test "$$(echo "$$out" | jq -r .name)" = "$$want" || { echo "the filter picks another pod than $$want for $$file: $$out"; exit 1; }; \
+	  ok=$$((ok + 1)); \
+	done; \
+	for file in tests/integration/gateway-pod/fail-*.json; do \
+	  test -f "$$file" || { echo "no fixture: $$file"; exit 1; }; \
+	  if out=$$(jq -ce -f tests/integration/gateway-pod.jq "$$file" 2>&1); then echo "the filter accepts $$file: $$out"; exit 1; fi; \
+	  echo "$$out" | grep -Eq 'expected one gateway pod|is not running and ready' || { echo "$$file fails with another error: $$out"; exit 1; }; \
+	  refused=$$((refused + 1)); \
+	done; \
+	echo "gateway pod filter: $$ok pods picked and $$refused cases refused"
 
 # Reads the upstream state for the pins. Needs the network, gh and docker with buildx. It is not part of
 # test-commit. It checks that the tag points at the pinned commit, that both kubectl-ate files have the pinned

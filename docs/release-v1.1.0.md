@@ -29,17 +29,19 @@ The tag `v1.1.0` is an annotated tag. Its object is `98439b14ecc47f0dbf8937dd3e6
 
 The digest of the worker image is not an input of the install hash, because the workers chart owns it.
 
-## Not changed here
+## Changed beyond the version bump
 
-- The patches of the install chart stay as they are. All of them apply to the v1.1.0 manifests (`make test-image`).
-- No public value or chart interface is removed or renamed.
+- Removed: the public input `egress.trustedCaPem`, the install patch `26-egress-trusted-ca` and the trust-manager `Bundle` template. The chart fails the render if `egress` is set.
+- Replaced by: the native upstream setting `config.atenet.egress.upstreamCABundleConfigMap` of Substrate v1.1.0. The chart passes it on and refuses the environment variable `ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP` next to it. The README describes the move for an existing install.
+- Added: patch `31-otel-restart-provider` and the step `patch-credential-provider`, because the credential provider reads `ate-otel-config` since v1.1.0.
+- The other patches of the install chart stay. All of them apply to the v1.1.0 manifests (`make test-image`).
 
 ## Evidence still missing
 
 - The install and registration images of this release are not published. Their digests do not exist yet.
-- `make test-integration` is not run for this change. It needs the published images and a Docker host with kind.
+- `make test-integration` is not run for this change. It builds its own images and pushes them to a temporary registry, so it does not need the published ones. It needs a Docker host with room for a kind cluster.
 - A fresh install with a snapshot upload and restore is not run.
-- Rendering of the AWS and S3-compatible examples against the published images is not run.
+- Rendering of the AWS and S3-compatible examples against the published images is not run. The published digests are separate evidence.
 - The native CA bundle (`config.atenet.egress.upstreamCABundleConfigMap`) is verified at render time and against the real manifest. `tests/integration/run.sh` also checks the mount, the rotation and a malformed update in a kind cluster, but that code has not run: the local Docker daemon has no room beside other containers, and the Dev box is unreachable. No test sends a request to an origin that a private CA signs, or to an untrusted issuer.
 - The policy file of the credential provider (`k8s-credential-provider-namespace-policy`) is not tested. Upstream says the provider rereads it when the kubelet updates the mount, that a malformed policy keeps the previous one, and that `/statusz` on port 4040 shows the grants. A disposable install must show it: record the pod name and UID before and after, grant a namespace, wait until `/statusz` shows it, verify a resolved request, revoke it, record the time until requests are denied, then apply a malformed policy and read the log and `/statusz`. The test must never print a credential.
 - The OTLP hash on `k8s-credential-provider` is verified on the real v1.1.0 manifest (`make test-image`). No cluster has shown that the provider pod rolls when the `otlp` values change, or that a policy-only change leaves it alone.

@@ -428,9 +428,9 @@ Then install the chart with the same values file as the actor release, and set `
 | `substrate.namespace` | `ate-system` | The namespace of `ate-api-server` |
 | `image.digest` | all zeros | Digest of the registration image. The all-zero digest never pulls. |
 | `accessBindings` | `[]` | Roles to grant. Each entry has `atespace`, `role` (`viewer` or `editor`) and `members`. The Job adds the members to the access policy of the atespace. It removes nobody, so a revoke is a manual `kubectl ate update access-policy`. A member has the prefix `user:`. |
-| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. The hook deletes them even if actors of another client still use them. Then the atespace is not empty, and it stays. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role, so the chart binds the Job as owner of the atespaces of its actors. `accessBindings` still rejects `owner`. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
-| `waitSeconds` | `900` | How long the Job waits for `ate-api-server` and for the actor ConfigMaps |
-| `backoffLimit`, `activeDeadlineSeconds` | `2`, `1800` | Retries and time limit of the Job |
+| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. After each actor delete, the hook lists the actors again and keeps each template that an actor still uses, such as an actor of another client, an actor with the name of the entry that is still listed, or an actor of another agent whose name shares the first 52 characters. A template-only entry has no actor, so an actor with its name is an actor of another client. Then the atespace is not empty, and it stays. If the list fails, the hook fails and deletes no template. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role, so the chart binds the Job as owner of the atespaces of its actors. `accessBindings` still rejects `owner`. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
+| `waitSeconds` | `900` | The limit of each wait: for `ate-api-server`, for each actor ConfigMap and for each golden snapshot. A wait that times out fails the Job. The wait for a deleting actor uses the same limit, but it holds the actor and the Job goes on. |
+| `backoffLimit`, `activeDeadlineSeconds` | `2`, `1800` | Retries, and the time limit of the whole Job. The limit counts all tries together, and a retry does not reset it. The waits add up, so the Job can stop at the limit before a try ends. Set it above the total of the waits that you expect. |
 | `ttlSecondsAfterFinished` | `86400` | Time before a finished Job is deleted |
 | `job.annotations` | Argo CD `Sync` hook, `BeforeHookCreation`, sync wave `1` | Annotations of the Job. With Helm only, you can set it to `null`, as the integration test does. |
 | `serviceAccount.name` | `""` | Replaces the generated service account name |
@@ -440,16 +440,34 @@ Then install the chart with the same values file as the actor release, and set `
 1. It waits until `ate-api-server` answers.
 2. It waits until each actor ConfigMap holds the expected template name and egress hash.
 3. It creates the atespace, the template and the actor if they are missing.
-4. If an actor uses an older template and is suspended, it moves the actor to the new template. The actor keeps its identity, and its state restarts from the new template.
-5. If the server refuses that move, it deletes the actor and creates it again. The state is lost, and the log says so.
-6. If an actor has crashed, it reverts the actor to its last snapshot, whatever the template. If the server refuses the revert, it deletes the actor and creates it again. The state is lost, and the log says so.
-7. If an actor uses an older template and is in any other state, the actor is busy. The Job leaves it.
-8. It updates the egress policy in place.
-9. It deletes the older templates of the actor.
-10. If an actor has `warm: true` and is suspended, it resumes the actor.
-11. If an actor was busy, the Job fails and names the actor.
+4. If an actor uses an older template, the state of the actor decides the next step (see the table below).
+5. It updates the egress policy in place.
+6. It deletes the older templates of the actor that no actor uses.
+7. If an actor has `warm: true` and is suspended, it resumes the actor.
+8. If an actor was busy or held, the Job fails and names the actor and the reason.
 
-For a template-only entry, the Job does these steps instead of steps 3 to 10:
+A sync never deletes an actor. Only `unregister` deletes actors, and only those of its own plan. A held or busy actor keeps its state, its template and its egress policy, and the Job leaves its templates alone. The Job reads an actor again after each refusal and each change of state, so it does not act on a read that an earlier step made old. Each step reads the live state first, so a retry is safe. The Job goes on with the other actors and the bindings when it holds an actor, and fails at the end with the reason for each. A wait for a deleting actor that times out holds the actor. After the first such timeout, later waits check once, so one stuck cluster adds one wait to the run. An Aborted answer means another operation holds the actor: the Job reads the actor again and tries again, up to 5 reads for each actor. A read of the egress policy that fails, other than NotFound, fails the Job.
+
+A race remains between the last read and the revert. `kubectl ate revert actor` in Substrate v1.1.0 has no flag for a version or uid guard, although the API accepts one, and the server accepts a revert from the running state too. If another client resumes a crashed actor after the Job has read it and before the revert arrives, the revert discards that running execution. To avoid this, take one of these steps before you sync while an actor is crashed:
+
+1. Stop or pause the clients that can resume the actor, such as a webhook sender or a wake-up job.
+2. Or revert the actor yourself once, with a client that sets the version guard, and then sync.
+
+The Job cannot set the guard until `kubectl ate` exposes it.
+
+| State of the actor | What the Job does | If it cannot |
+|---|---|---|
+| Missing | Creates it. | Fails with the server error. |
+| No state, `ACTOR_STATE_UNSPECIFIED` or a state that this release does not know | Holds the actor before it looks at the template, also when the template is current. It makes no egress update and no cleanup. | Run `kubectl ate get actor <name> -a <atespace> -o json`, then sync again. |
+| Suspended, older template | Moves it in place. It keeps its identity and volumes, and its memory restarts from the new template. | If the server refuses the move, the Job reads the actor again. If it runs now, it is busy. If it is still suspended, the Job holds it with its state and template. Read the server message in the log. Keep the old template in the values until the owner of the actor decides. |
+| Crashed | Reverts it, keeping the latest durable snapshot if one exists, then reads it again. If its template is older, it then moves the actor as above. | If the server refuses the revert, the Job reads the actor again. If another client has reverted it, the Job goes on. If it is still crashed, the Job holds it. Read the server message in the log. |
+| Reverting | Calls the revert again. The server finishes a request that an earlier run or client left in this state. Waiting alone never finishes it. Then the Job reads the actor again. | If the server refuses, the Job reads the actor again, and holds it if it is still reverting. |
+| Deleting | Waits until the delete is done, then creates the actor. The Job sends no delete. | If the delete is not done after `waitSeconds`, the Job holds the actor. If an operator or an interrupted `unregister` started the delete, run the same delete again by hand, then sync. |
+| Running, resuming or suspending, with an older template | Leaves it. This is a busy actor. | Suspend it, or wait until it suspends, and sync again. |
+
+The Job deletes an older template only when no actor of the same atespace uses it. The check lists the actors of the atespace of the entry. It does not list other atespaces, because the Job holds roles in the atespaces of its own entries and the chart does not widen them for this check. An actor of another atespace that uses a template of this atespace is not seen. The server runs a golden actor for each template, in the atespace of the template, and names it after the uid of the template. The Job does not count that actor as a user, and counts every other actor, also when its name is close to a uid. If the list gives no uid, the Job counts every actor.
+
+For a template-only entry, the Job does these steps instead of steps 3 to 7:
 
 1. It creates the atespace and the template if they are missing.
 2. It waits until the server has built the golden snapshot of the template. If the build failed, the Job fails and shows the error.
@@ -459,7 +477,7 @@ A webhook sender gives up after about 10 seconds, and the first start of an acto
 
 A template is immutable, so its name carries a hash of the actor fields that make the template and the snapshot location. `warm`, `templateOnly` and `egress` are not part of it. A change to the image, command, environment, resources, worker selector or probe gives a new template. A change to the egress rules does not: the policy changes in place. `make test-contract` fails if the two charts compute different names.
 
-If an actor was busy, suspend it and sync again. The default values set Argo CD hook annotations, so Argo CD runs the Job on every sync. The Kubernetes TTL controller deletes a finished Job after `ttlSecondsAfterFinished` (default 86400 seconds).
+If an actor was busy, suspend it and sync again. If an actor was held, read the reason in the log. The default values set Argo CD hook annotations, so Argo CD runs the Job on every sync. The Kubernetes TTL controller deletes a finished Job after `ttlSecondsAfterFinished` (default 86400 seconds).
 
 ### Access of the Job
 
@@ -528,7 +546,9 @@ The inputs of the install Job change, so a new Job runs. The new release rolls t
 
 To lose no work, run step 0 first. If an actor is running, suspend it with a synchronous snapshot: `kubectl ate suspend actor <name> -a <atespace> --mode=sync`. A suspended actor does not crash on the roll.
 
-If an actor crashes, the registration Job reverts it to its last snapshot. The actor keeps its identity and its volumes. Work since that snapshot is lost. Do not change `postgres.storage` on an installed cluster.
+In a shared atespace, give each actor and template-only entry a unique prefix within the first 52 characters. Cleanup matches that prefix and can remove unused templates with the same prefix.
+
+If an actor crashes, the registration Job reverts it. The actor keeps its identity, volumes and latest durable snapshot, if any. A successful revert does not guarantee a snapshot exists. Work since the last durable snapshot is lost. Do not change `postgres.storage` on an installed cluster.
 
 ### Move from `egress.trustedCaPem`
 

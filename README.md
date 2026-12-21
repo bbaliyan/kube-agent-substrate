@@ -392,16 +392,24 @@ Then install the chart with the same values file as the actor release, and set `
 1. It waits until `ate-api-server` answers.
 2. It waits until each actor ConfigMap holds the expected template name and egress hash.
 3. It creates the atespace, the template and the actor if they are missing.
-4. If an actor uses an older template and is suspended, it moves the actor to the new template. The actor keeps its identity, and its state restarts from the new template.
-5. If the server refuses that move, it deletes the actor and creates it again. The state is lost, and the log says so.
-6. If an actor has crashed, it reverts the actor to its last snapshot, whatever the template. If the server refuses the revert, it deletes the actor and creates it again. The state is lost, and the log says so.
-7. If an actor uses an older template and is in any other state, the actor is busy. The Job leaves it.
-8. It updates the egress policy in place.
-9. It deletes the older templates of the actor.
-10. If an actor has `warm: true` and is suspended, it resumes the actor.
-11. If an actor was busy, the Job fails and names the actor.
+4. If an actor uses an older template, the state of the actor decides the next step (see the table below).
+5. It updates the egress policy in place.
+6. It deletes the older templates of the actor that no actor uses.
+7. If an actor has `warm: true` and is suspended, it resumes the actor.
+8. If an actor was busy or held, the Job fails and names the actor and the reason.
 
-For a template-only entry, the Job does these steps instead of steps 3 to 10:
+A sync never deletes an actor. Only `unregister` deletes actors, and only those of its own plan. A held or busy actor keeps its state, its template and its egress policy. Each step reads the live state first, so a retry is safe. The Job is bounded by `waitSeconds`, `backoffLimit` and `activeDeadlineSeconds`.
+
+| State of the actor | What the Job does | If it cannot |
+|---|---|---|
+| Missing | Creates it. | Fails with the server error. |
+| Suspended, older template | Moves it in place. It keeps its identity and volumes, and its memory restarts from the new template. | If the server refuses the move, the Job holds the actor. The log gives the command that discards the state: `kubectl ate delete actor <name> -a <atespace>`. Run it by hand, then sync again. |
+| Crashed | Reverts it to its last snapshot. If its template is older, it then moves the actor as above. | If the server refuses the revert, the Job holds the actor and gives the same command. |
+| Deleting | Waits until the delete is done, then creates the actor. The Job sends no delete. | If the delete is not done after `waitSeconds`, the Job fails. |
+| Running or any other state, older template | Leaves it. This is a busy actor. | Suspend it, or wait until it suspends, and sync again. |
+| No state, or `ACTOR_STATE_UNSPECIFIED`, older template | Holds the actor. | Run `kubectl ate get actor <name> -a <atespace>`, then sync again. |
+
+For a template-only entry, the Job does these steps instead of steps 3 to 7:
 
 1. It creates the atespace and the template if they are missing.
 2. It waits until the server has built the golden snapshot of the template. If the build failed, the Job fails and shows the error.
@@ -411,7 +419,7 @@ A webhook sender gives up after about 10 seconds, and the first start of an acto
 
 A template is immutable, so its name carries a hash of the actor fields that make the template and the snapshot location. `warm`, `templateOnly` and `egress` are not part of it. A change to the image, command, environment, resources, worker selector or probe gives a new template. A change to the egress rules does not: the policy changes in place. `make test-contract` fails if the two charts compute different names.
 
-If an actor was busy, suspend it and sync again. The default values set Argo CD hook annotations, so Argo CD runs the Job on every sync. The Kubernetes TTL controller deletes a finished Job after `ttlSecondsAfterFinished` (default 86400 seconds).
+If an actor was busy, suspend it and sync again. If an actor was held, read the reason in the log. The default values set Argo CD hook annotations, so Argo CD runs the Job on every sync. The Kubernetes TTL controller deletes a finished Job after `ttlSecondsAfterFinished` (default 86400 seconds).
 
 ### Access of the Job
 

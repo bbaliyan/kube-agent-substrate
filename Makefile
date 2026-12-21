@@ -54,7 +54,8 @@ test-charts:
 test-register:
 	bash charts/substrate-registration/tests/register_test.sh
 
-# The registration chart must plan the template names and egress hashes that the substrate-actor chart renders.
+# The registration chart must plan the template names and egress hashes that the substrate-actor chart renders, and its
+# snapshot storage location must be the one in the template of the actor.
 # The template name hashes the fields that make the template, listed in the pick of the helper. A field that is not in
 # the list can never change the name. Each field of an actor in the schema must be in the list or be one of the fields
 # below that are not part of the template, and the two charts must list the same fields.
@@ -74,6 +75,9 @@ test-contract:
 	  actor=$$(helm template x charts/substrate-actor -f charts/substrate-actor/ci/$$profile-values.yaml | sed -n 's/^  template-name: //p;s/^  egress-hash: //p' | paste -sd' ' -); \
 	  plan=$$(helm template x charts/substrate-registration -f charts/substrate-registration/ci/$$profile-values.yaml | awk '/^  plan: \|/{f=1;next} f&&/^    /{print $$3, $$4;next} {f=0}' | paste -sd' ' -); \
 	  test -n "$$actor" && test "$$actor" = "$$plan" || { echo "contract drift in $$profile: actor=[$$actor] plan=[$$plan]"; exit 1; }; \
+	  location=$$(sed -n 's/^snapshotStorageLocation: //p' charts/substrate-registration/ci/$$profile-values.yaml); \
+	  stored=$$(helm template x charts/substrate-actor -f charts/substrate-actor/ci/$$profile-values.yaml | sed -n 's/^ *storageLocation: //p' | uniq); \
+	  test -n "$$location" && test "$$location" = "$$stored" || { echo "contract drift in $$profile: registration location=[$$location] actor template location=[$$stored]"; exit 1; }; \
 	done
 
 # The ready-to-use values in examples/onprem must lint, render and pass the schemas of each chart.

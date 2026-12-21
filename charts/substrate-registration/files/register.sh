@@ -248,11 +248,21 @@ delete_old_templates() {
     '.actorTemplates[]? | .metadata.name | select(test($pattern) and . != $keep)' <<<"$FETCHED")
 }
 
-# The templates that the actors of an atespace use, one per line. The optional second argument names an actor
-# to leave out: unregister has just deleted it, and the server may still list it as deleting.
+# The templates that the actors of an atespace use, one per line. The server runs a golden actor for each template to
+# build its golden snapshot. It lives in the atespace of the template, and its name is the uid of the template. It is
+# not a user of the template, and DeleteActorTemplate removes it. The Job ignores an actor only when its name is the
+# uid of the template that it references. Missing data keeps the reference: a template with no uid ignores nothing.
+# A failed list stops the script when the caller assigns the result with a plain assignment.
 templates_in_use() {
+  local actors
   fetch get actors -a "$1" || return 0
-  jq -r --arg skip "${2:-}" '.actors[]? | select(.metadata.name != $skip) | .actorTemplate.name // empty' <<<"$FETCHED"
+  actors="$FETCHED"
+  fetch get actor-templates -a "$1" || return 0
+  jq -r --argjson templates "$FETCHED" '
+    ([$templates.actorTemplates[]? | select((.metadata.uid // "") != "") | {key: .metadata.name, value: .metadata.uid}] | from_entries) as $uid
+    | .actors[]? | . as $actor | $uid[$actor.actorTemplate.name // ""] as $golden
+    | select($golden == null or $actor.metadata.name != $golden)
+    | $actor.actorTemplate.name // empty' <<<"$actors"
 }
 
 # The server builds the golden snapshot of a new template: it starts a golden actor, takes a
@@ -292,7 +302,8 @@ create_actor() {
 # its durable volumes with an update. Its memory and root filesystem restart from the
 # new template (measured on kind: the counters of the demo actor restart at 1). The server
 # refuses the update when the snapshot location or the volumes differ. Then it returns 1 and
-# the actor stays as it is: a sync never deletes an actor.
+# the actor stays as it is: a sync never deletes an actor. It returns 2 when the server answers Aborted,
+# which means that another operation holds the lease of the actor. The caller reads the actor again.
 move_actor() {
   local actor="$1" atespace="$2" template="$3" out
   ensure_template "$actor" "$atespace" "$template"
@@ -305,6 +316,10 @@ move_actor() {
       log "The server refused the in-place update of $atespace/$actor: $out"
       return 1
       ;;
+    *Aborted*)
+      log "The server is busy with $atespace/$actor: $out"
+      return 2
+      ;;
     *)
       printf '%s\n' "$out" >&2
       exit 1
@@ -312,8 +327,10 @@ move_actor() {
   esac
 }
 
-# Returns a crashed actor to its last snapshot. It returns 1 when the server refuses with
-# FailedPrecondition, for example when the actor has no snapshot. The actor stays as it is.
+# Returns a crashed actor to its last snapshot. The revert is idempotent on the server, and it also accepts an actor
+# in REVERTING: each step keys on a stored field, so a call finishes a request that an earlier run did not. It returns 1
+# when the server refuses with FailedPrecondition, for example when the actor has no snapshot. The actor stays as it
+# is. It returns 2 when the server answers Aborted, because another operation holds the lease of the actor.
 revert_actor() {
   local actor="$1" atespace="$2" out
   if out=$(ate revert actor "$actor" -a "$atespace" 2>&1); then
@@ -324,6 +341,10 @@ revert_actor() {
     *FailedPrecondition*)
       log "The server refused to revert $atespace/$actor: $out"
       return 1
+      ;;
+    *Aborted*)
+      log "The server is busy with $atespace/$actor: $out"
+      return 2
       ;;
     *)
       printf '%s\n' "$out" >&2
@@ -346,15 +367,6 @@ actor_gone() {
   fi
 }
 
-# True when the actor is gone or no longer reverting.
-revert_done() {
-  fetch get actor "$1" -a "$2" || return 0
-  if [ "$(jq -r '.status.state // ""' <<<"$FETCHED")" = ACTOR_STATE_REVERTING ]; then
-    LAST_ERROR="the actor is still reverting"
-    return 1
-  fi
-}
-
 # Resumes a suspended actor, so that its first request does not wait for a start. A webhook sender
 # gives up after about 10 seconds, and the first start of an actor can take longer than that.
 warm_actor() {
@@ -371,7 +383,7 @@ warm_actor() {
 # state and after each refusal, up to 5 times, so a state that moves during the run is never judged by an old read.
 # It never returns a failure: the caller goes on with the other actors, and the Job fails at the end.
 reconcile_actor() {
-  local actor="$1" atespace="$2" template="$3" current state attempt diagnose
+  local actor="$1" atespace="$2" template="$3" current state attempt diagnose status now
   diagnose="Verify it with kubectl ate get actor $actor -a $atespace -o json."
   SETTLED=0
   for attempt in 1 2 3 4 5; do
@@ -383,10 +395,6 @@ reconcile_actor() {
     current=$(jq -r '.actorTemplate.name // ""' <<<"$FETCHED")
     state=$(jq -r '.status.state // ""' <<<"$FETCHED")
     case "$state" in
-      "" | ACTOR_STATE_UNSPECIFIED)
-        hold_actor "$actor" "$atespace" "its state is unknown (${state:-none})." "$diagnose Then sync again."
-        return 0
-        ;;
       ACTOR_STATE_DELETING)
         # An operator or an interrupted unregister started this delete. The sync sends no delete.
         log "Actor $atespace/$actor is deleting. Wait until the delete is done."
@@ -396,27 +404,34 @@ reconcile_actor() {
         fi
         continue
         ;;
-      ACTOR_STATE_REVERTING)
-        log "Actor $atespace/$actor is reverting. Wait until the revert is done."
-        if ! wait_transient "actor $atespace/$actor to finish reverting" revert_done "$actor" "$atespace"; then
-          hold_actor "$actor" "$atespace" "it is still reverting." "The sync sends no second revert. $diagnose Then sync again."
-          return 0
-        fi
-        continue
-        ;;
-      ACTOR_STATE_CRASHED)
+      ACTOR_STATE_CRASHED | ACTOR_STATE_REVERTING)
         # A crash loses the worker of the actor, as a roll of the worker pods does. Nothing else repairs it,
         # because the template can be current. Revert is the repair that upstream gives: the actor keeps its
-        # identity, its volumes and its egress policy, and returns to its last snapshot.
-        if ! revert_actor "$actor" "$atespace"; then
-          # Read again: another client can have reverted it, or it can run now.
-          if ! fetch get actor "$actor" -a "$atespace" || [ "$(jq -r '.status.state // ""' <<<"$FETCHED")" != ACTOR_STATE_CRASHED ]; then
-            continue
-          fi
-          hold_actor "$actor" "$atespace" "it has crashed and the server refused to revert it." "Its state is kept. $diagnose The server message above gives the reason."
-          return 0
+        # identity, its volumes and its egress policy, and returns to its last snapshot. A request that an
+        # earlier run or client left in REVERTING does not finish by waiting: the same call finishes it.
+        status=0
+        revert_actor "$actor" "$atespace" || status=$?
+        if [ "$status" = 2 ]; then
+          sleep "$POLL_SECONDS"
+          continue
         fi
-        continue
+        if [ "$status" = 0 ]; then continue; fi
+        # Refused. Read again: another client can have reverted it, or it can run now.
+        if ! fetch get actor "$actor" -a "$atespace"; then continue; fi
+        now=$(jq -r '.status.state // ""' <<<"$FETCHED")
+        if [ "$now" != ACTOR_STATE_CRASHED ] && [ "$now" != ACTOR_STATE_REVERTING ]; then continue; fi
+        if [ "$now" = ACTOR_STATE_REVERTING ]; then
+          hold_actor "$actor" "$atespace" "it is still reverting and the server refused to revert it again." "Its state is kept. $diagnose The server message above gives the reason."
+        else
+          hold_actor "$actor" "$atespace" "it has crashed and the server refused to revert it." "Its state is kept. $diagnose The server message above gives the reason."
+        fi
+        return 0
+        ;;
+      ACTOR_STATE_SUSPENDED | ACTOR_STATE_RUNNING | ACTOR_STATE_RESUMING | ACTOR_STATE_SUSPENDING) ;;
+      *)
+        # Any other state, even with the current template: this release of the Job does not know what it means.
+        hold_actor "$actor" "$atespace" "its state is unknown (${state:-none})." "$diagnose Then sync again."
+        return 0
         ;;
     esac
     if [ "$current" = "$template" ]; then
@@ -429,18 +444,24 @@ reconcile_actor() {
       return 0
     fi
     log "Move actor $atespace/$actor from $current to $template"
-    if move_actor "$actor" "$atespace" "$template"; then
+    status=0
+    move_actor "$actor" "$atespace" "$template" || status=$?
+    if [ "$status" = 0 ]; then
       SETTLED=1
       return 0
     fi
-    # Read again: the actor can have started since the first read. Then it is busy, and the next read says so.
+    if [ "$status" = 2 ]; then
+      sleep "$POLL_SECONDS"
+      continue
+    fi
+    # Refused. Read again: the actor can have started since the first read. Then it is busy, and the next read says so.
     if ! fetch get actor "$actor" -a "$atespace" || [ "$(jq -r '.status.state // ""' <<<"$FETCHED")" != ACTOR_STATE_SUSPENDED ]; then
       continue
     fi
     hold_actor "$actor" "$atespace" "the server refused the in-place update from $current to $template." "Its state and template are kept. $diagnose The server message above gives the reason. Keep the old template in the values until its owner decides."
     return 0
   done
-  hold_actor "$actor" "$atespace" "its state kept changing during the run." "$diagnose Then sync again."
+  hold_actor "$actor" "$atespace" "the server stayed busy or its state kept changing during the run." "$diagnose Then sync again."
 }
 
 reconcile() {
@@ -527,7 +548,7 @@ unregister() {
     fi
     # A fresh list after the delete, as a plain assignment: a failed list stops the hook. A template that an actor
     # of another agent or client uses stays, and then the atespace is not empty and stays too.
-    in_use=$(templates_in_use "$atespace" "$actor")
+    in_use=$(templates_in_use "$atespace")
     delete_old_templates "$actor" "$atespace" "" "$in_use"
     case "$atespaces" in *" $atespace "*) ;; *) atespaces="$atespaces$atespace " ;; esac
   done 3<"$PLAN"

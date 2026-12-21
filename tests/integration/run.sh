@@ -374,8 +374,8 @@ wait_for 300 "the file in $gateway holds the first CA bundle again" gateway_root
 if [ "${POLICY_RELOAD:-0}" = 1 ]; then
   step "Verify the credential provider policy reload: grant, malformed file and revoke on one pod"
   # Synthetic names only. This phase creates no Secret and sends no request, so no credential exists to log.
-  # What it reads is the /statusz page of the provider, which holds the policy in force. The provider rereads the file
-  # when it is asked, and the page asks, so the time below is the time the kubelet takes to project the ConfigMap.
+  # What it reads is the /statusz page of the provider, which reports the grants that it loaded, not their enforcement.
+  # A read of the page makes the provider reread the file, so each time below covers the kubelet projection and the polling.
   # What it does not do: send a Resolve call through the gateway. The provider accepts only the identity of the gateway,
   # and the sample actor makes no request through it, so the refusal of a request is covered by the Go tests of the
   # release (make test-upstream-provider-reload) and not by this run.
@@ -405,20 +405,20 @@ if [ "${POLICY_RELOAD:-0}" = 1 ]; then
 
   changed_at=$SECONDS
   set_policy $'policies:\n- atespace: policy-probe\n  allowedNamespaces: [policy-probe-ns]\n'
-  wait_for 300 "the provider grants policy-probe/policy-probe-ns" policy_is true false
-  log "grant: in force after $((SECONDS - changed_at)) seconds"
+  wait_for 300 "the status page shows the grant of policy-probe/policy-probe-ns" policy_is true false
+  log "grant: on the status page after $((SECONDS - changed_at)) seconds"
   provider_unchanged || fail "the provider pod $provider changed during the grant"
 
   changed_at=$SECONDS
   set_policy $'policies:\n- atespace: policy-probe\n  allowedNamespace: [policy-probe-ns]\n'
   wait_for 300 "the provider reports the malformed policy" policy_is true true
-  log "malformed file: reported after $((SECONDS - changed_at)) seconds, and the previous grant stays in force"
+  log "malformed file: reported after $((SECONDS - changed_at)) seconds, and the status page still shows the previous grant"
   provider_unchanged || fail "the provider pod $provider changed after a malformed policy"
 
   changed_at=$SECONDS
   set_policy $'policies: []\n'
-  wait_for 300 "the provider revokes the grant and clears the error" policy_is false false
-  log "revoke: in force after $((SECONDS - changed_at)) seconds"
+  wait_for 300 "the status page shows no grant and no error" policy_is false false
+  log "revoke: gone from the status page after $((SECONDS - changed_at)) seconds"
   provider_unchanged || fail "the provider pod $provider changed during the revoke"
   kubectl -n ate-system logs "pod/$provider" --tail=200 >"$logs/provider.log" 2>&1 || true
 

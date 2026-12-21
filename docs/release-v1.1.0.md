@@ -36,17 +36,40 @@ The digest of the worker image is not an input of the install hash, because the 
 - Added: patch `31-otel-restart-provider` and the step `patch-credential-provider`, because the credential provider reads `ate-otel-config` since v1.1.0.
 - The other patches of the install chart stay. All of them apply to the v1.1.0 manifests (`make test-image`).
 
+## Evidence from kind
+
+Both runs used commit `57db73f`, in an isolated CI environment: a kind cluster on amd64 with Kubernetes v1.37.0. The install and registration images were built in the run.
+
+`make test-integration` passed in 517 seconds:
+
+- The install used static keys and path-style access to RustFS.
+- After a revert of the actor, the count of snapshot downloads of 128 MiB or more went from 0 to 1. The actor counters went from `3 3` to `4 4`.
+- A repeat run changed nothing. A template swap on the suspended actor kept its uid, and its counters started again.
+- A manual check found that the image ID of both worker pods matched the pinned index digest. The pods had zero restarts.
+- The rotated CA bundle reached the gateway pod after 58 seconds.
+
+`make test-integration-policy-reload` passed in 684 seconds:
+
+- The status page of the provider showed the grant after 76 seconds.
+- It showed the error of the malformed file after 79 seconds, and still showed the grant.
+- It showed no grant and no error after 88 seconds.
+- The provider pod kept its uid and had zero restarts.
+- The rotated CA bundle reached the gateway pod after 61 seconds.
+
+In the CA steps, Envoy logged a failed reload of the malformed bundle, and the gateway pod did not change.
+
+A read of the status page makes the provider reread the file. So the policy times include the kubelet projection and the polling.
+
 ## Evidence still missing
 
 - The install and registration images of this release are not published. Their digests do not exist yet.
-- `make test-integration` is not run for this change. It builds its own images and pushes them to a temporary registry, so it does not need the published ones. It needs a Docker host with room for a kind cluster.
-- A fresh install with a snapshot upload and restore is not run.
-- Rendering of the AWS and S3-compatible examples against the published images is not run. The published digests are separate evidence.
-- The native CA bundle (`config.atenet.egress.upstreamCABundleConfigMap`) is verified at render time and against the real manifest. `tests/integration/run.sh` also checks the mount, the rotation and a malformed update in a kind cluster, but that code has not run: the local Docker daemon has no room beside other containers, and the Dev box is unreachable. No test sends a request to an origin that a private CA signs, or to an untrusted issuer.
-- The policy file of the credential provider (`k8s-credential-provider-namespace-policy`) has a manual kind check, `make test-integration-policy-reload`, that has not run: the local Docker daemon has no room beside other containers, and the Dev box is unreachable. CI does not run it either. It would show the projected grant, a malformed file and a revoke on one pod with the same uid, and the seconds each takes. It reads the status page of the provider, so it shows the policy in force, not a refused request. It stops after the policy steps and skips the snapshot steps. Today the policy reload has only the offline checks of the filters, the mocked isolation test of the harness and `make test-upstream-provider-reload`, which passes. Those Go tests call the authorizer in process and send no gRPC call. No test sends a credential request through the gateway: the provider accepts only the identity of the gateway. The policy steps create no credential. The rest of the harness downloads kind and pulls public images, and creates synthetic object store credentials in its own cluster.
-- `tests/integration/run.sh` now refuses a cluster name or registry name that is in use, or a failed `docker ps`, and deletes only what it created: the registry by its id, and the cluster only after `kind create` succeeded and its recorded node is still the one with the label. If `kind create` fails it deletes nothing, and a node container may remain. Before this change it removed a registry with its name at the start and deleted the cluster of its name at the end. `make test-integration-isolation` verifies this with mocked tools. It has not run against a real Docker daemon.
+- The AWS and S3-compatible examples are not rendered against published images. A real install on AWS, with IAM access to S3, is not run.
+- arm64 is not run at runtime. CI only builds the arm64 images.
+- TLS is not tested. No test sends a request to an origin that a private CA signs, or to an untrusted issuer. The kind runs do not use TLS to the object store.
+- Enforcement is not tested. The status page reports the grants that the provider loaded, not a refused or allowed request. No test sends a credential request through the gateway: the provider accepts only the identity of the gateway. `make test-upstream-provider-reload` calls the authorizer in process and sends no gRPC call. CI does not run it or `make test-integration-policy-reload`.
 - The OTLP hash on `k8s-credential-provider` is verified on the real v1.1.0 manifest (`make test-image`). No cluster has shown that the provider pod rolls when the `otlp` values change, or that a policy-only change leaves it alone.
-- The comment in `charts/substrate-install/templates/_helpers.tpl` that `atelet` exits when `ATE_STORAGE_BACKEND` is set was written for v1.0.1. Only a real install shows if it still holds.
+- The comment in `charts/substrate-install/templates/_helpers.tpl` that `atelet` exits when `ATE_STORAGE_BACKEND` is set was written for v1.0.1. These runs did not verify that it still holds.
+- The refusal and failure paths of `tests/integration/run.sh` are verified only with mocked tools (`make test-integration-isolation`).
 
 ## The data plane through the gateway
 

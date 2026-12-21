@@ -1,0 +1,10 @@
+# Input that the chart must refuse: two settings for the roots of the egress gateway.
+egress:
+  trustedCaPem: |
+    -----BEGIN CERTIFICATE-----
+    TESTPEM
+    -----END CERTIFICATE-----
+config:
+  atenet:
+    egress:
+      upstreamCABundleConfigMap: egress-roots

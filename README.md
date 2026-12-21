@@ -39,7 +39,7 @@ Not verified: an install on Amazon EKS or any AWS cluster, Google GKE, Azure AKS
 - The stub of the GKE `PodMonitoring` CRD, on any cluster without the GKE operator. Set `podMonitoringCrdStub: true` in the values of `substrate-install`.
 - An S3 bucket, or a bucket in an S3-compatible store.
 - One CPU model for each worker pool (see [One CPU model for each pool](#one-cpu-model-for-each-pool)).
-- trust-manager, only if you set `egress.trustedCaPem`.
+- trust-manager, only if you set `egress.trustedCaPem`, or if you use it to build the CA bundle ConfigMap (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)).
 
 [docs/cluster-requirements.md](docs/cluster-requirements.md) lists each requirement with a command that verifies it.
 
@@ -101,7 +101,8 @@ The `substrate-install` chart runs one Job that installs the release in `substra
 | `postgres.*` | upstream numbers | Size of the bundled Postgres (see [Postgres sizing](#postgres-sizing)). |
 | `selinux.*` | off | SELinux type of the `atelet` pods (see [SELinux](#selinux)). |
 | `atelet.snapshotDetachDelay` | `""` | How long a suspended actor keeps its snapshot on the node (see [Snapshot detach delay](#snapshot-detach-delay)). |
-| `egress.trustedCaPem` | `""` | A private CA for the egress gateway (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)). |
+| `config.atenet.egress.upstreamCABundleConfigMap` | unset | The ConfigMap in `ate-system`, as `NAME` or `NAME/KEY`, that holds the roots of the egress gateway (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)). |
+| `egress.trustedCaPem` | `""` | The earlier way to add a private CA. Do not set it together with the value above. |
 | `otlp.endpoint`, `otlp.enabled` | `""`, `true` | Where the OTLP telemetry goes, or no OTLP export (see [OTLP export](#otlp-export)). |
 | `createNamespace` | `true` | Renders the namespace `ate-system` with the `privileged` Pod Security level. Set it to `false` if you create the namespace yourself. |
 | `rbac.clusterRole` | `cluster-admin` | The role of the Job. The install creates cluster roles, and an account can only grant what it holds. |
@@ -121,7 +122,7 @@ The chart sets some parts of the document, and a value cannot change them. These
 2. The `patch` init container adds each patch to the kustomization of that copy.
 3. The `patch-postgres` init container writes the Postgres sizing over the Postgres manifest.
 4. If `otlp.endpoint` is set or `otlp.enabled` is `false`, the `patch-otel` init container writes the OTLP settings over the OTLP ConfigMap.
-5. If `egress.trustedCaPem` is set, or the `otlp` values change the OTLP export, the `patch-egress` init container writes the CA mount and the OTLP hash over the egress gateway manifest.
+5. If `egress.trustedCaPem` is set (not the native `upstreamCABundleConfigMap`), or the `otlp` values change the OTLP export, the `patch-egress` init container writes the CA mount and the OTLP hash over the egress gateway manifest.
 6. The `deploy` container runs `ate-setup deploy` on the patched copy.
 
 The Job and its ConfigMap carry a hash of the Job inputs in their names. A change to one of these inputs creates a new Job: the image, the patches, the config, the environment and the resources. The node selector, the tolerations, the service account, `backoffLimit` and `activeDeadlineSeconds` count too. The same inputs find the old Job, and nothing runs again. A repeat run on an installed cluster changes nothing.
@@ -136,7 +137,7 @@ A patch is a kustomize `Component`. The chart applies the patches in the order o
 | `15-atelet-snapshot-detach-delay` | Generated from `atelet` | If `atelet.snapshotDetachDelay` is set. |
 | `20-storage-profile` | Generated from `storage` | Always. |
 | `25-atelet-selinux` | Generated from `selinux` | If `selinux.enabled` is `true`. |
-| `26-egress-trusted-ca` | Generated from `egress` | If `egress.trustedCaPem` is set. |
+| `26-egress-trusted-ca` | Generated from `egress` | If `egress.trustedCaPem` is set. Not with the native `upstreamCABundleConfigMap`. |
 | `27-otel-export` | Generated from `otlp` | If `otlp.endpoint` is set or `otlp.enabled` is `false`. |
 | `28-otel-restart` | Generated from `otlp` | With `27-otel-export`. |
 | `29-otel-restart-egress` | Generated from `otlp` | With `27-otel-export`. The `patch-egress` step applies it. |
@@ -221,7 +222,66 @@ The patch changes the pod template of `atelet`, so a change of the value restart
 
 ### Trust a private CA on the egress gateway
 
-The egress gateway ends the TLS of an actor and opens a new TLS connection to the real server. It verifies that server against the public roots only. A server behind a private CA fails with a 503 and `upstream_failure TLS_error` in the gateway log.
+The egress gateway ends the TLS of an actor and opens a new TLS connection to the real server. By default it verifies that server against the public roots in its image. A server behind a private CA then fails with a 503 and `upstream_failure TLS_error` in the gateway log. The gateway fails closed: a server with an untrusted issuer is never reached.
+
+Upstream Substrate v1.1.0 reads the roots from a ConfigMap. The chart passes the setting on in the install document:
+
+```yaml
+config:
+  atenet:
+    egress:
+      upstreamCABundleConfigMap: egress-roots   # NAME, or NAME/KEY. The default key is ca.crt.
+```
+
+The PEM bundle in that key **replaces** the roots of the gateway. If actors also reach public servers, the bundle must hold the public roots and your CA. The setting works on both profiles and on both data planes.
+
+1. Build the bundle. With trust-manager, a `Bundle` makes it from the default CA package and your CA, and writes the ConfigMap in `ate-system`:
+
+   ```yaml
+   apiVersion: trust.cert-manager.io/v1alpha1
+   kind: Bundle
+   metadata:
+     name: egress-roots
+   spec:
+     sources:
+       - useDefaultCAs: true
+       - inLine: |
+           -----BEGIN CERTIFICATE-----
+           ...
+           -----END CERTIFICATE-----
+     target:
+       configMap:
+         key: ca.crt
+       namespaceSelector:
+         matchLabels:
+           kubernetes.io/metadata.name: ate-system
+   ```
+
+2. Create the ConfigMap before the install. On a new install, create the `ate-system` namespace first (`createNamespace: false`).
+3. Set `config.atenet.egress.upstreamCABundleConfigMap` and run `helm upgrade`.
+
+What the install does with it:
+
+- Before it applies anything, `ate-setup` verifies that the ConfigMap exists and that the key holds only PEM X.509 certificates. A missing ConfigMap, a missing key or a malformed bundle fails the Job. The check is stricter than Envoy: it refuses a certificate that Go cannot parse.
+- It mounts the key at `/run/egress-upstream-ca/ca-bundle.pem` in the gateway and points the upstream validation at that file.
+- The chart renders no `Bundle`, no patch `26-egress-trusted-ca` and no `egress-ca-bundle`. If the `otlp` values change the OTLP export, the `patch-egress` step still puts the OTLP hash on the gateway pod.
+- If you set both this value and `egress.trustedCaPem`, the render fails. A `trustedCaPem` with only spaces counts as unset.
+
+To rotate a CA:
+
+1. Add the new CA to the ConfigMap, before the server switches its certificate.
+2. Wait for the kubelet to sync the volume. The gateway loads the new file without a restart.
+3. After the server uses the new certificate, remove the old CA from the ConfigMap.
+
+A change to the ConfigMap does not change the install hash, so no new Job runs and the deploy check does not run again. A running gateway keeps its previous roots if the new file is malformed. At startup, a malformed file stops AgentGateway, and Envoy starts but fails every HTTPS origin (upstream docs). To pick up new public roots after a gateway image change, build the bundle again.
+
+Anyone who holds a CA in the bundle can issue a certificate that the gateway accepts for any host name.
+
+What is verified here: the render of both profiles, the schema, the conflict, and that the OTLP hash stays. What is not verified in a cluster: the mount, the reload on rotation and the failure on an untrusted issuer.
+
+#### The earlier way: `egress.trustedCaPem`
+
+This path stays until the owner approves its removal. Do not use it with the native setting.
 
 Set `egress.trustedCaPem` to the PEM of the CA. It can hold more than one certificate. The chart then:
 
@@ -528,7 +588,7 @@ Each workaround, the upstream issue behind it, and what to remove when the issue
 | Patch `25-atelet-selinux` and the worker admission policy | The pods run as `container_t` and cannot write `/var/lib/ate` | #3597 | Both `selinux` switches |
 | Patches `27-otel-export`, `28-otel-restart` and `29-otel-restart-egress`, and the `patch-otel` step | The default OTLP address exists only on GKE, and `config.otlpEndpoint` cannot turn the export off | #1258 | The patches, the step and the `otlp` values |
 | Patch `30-postgres-sizing` and the `patch-postgres` step | Upstream hardcodes the Postgres sizing | #3167, #3168 | The patch, the step and the `postgres` values |
-| Patch `26-egress-trusted-ca` and the trust-manager Bundle | The egress gateway reads one fixed CA file, so it trusts the public roots only | #2684, #3648 | The patch, the Bundle and `egress.trustedCaPem` |
+| Patch `26-egress-trusted-ca` and the trust-manager Bundle | Upstream v1.1.0 has `atenet.egress.upstreamCABundleConfigMap`. The chart passes it on. The patch stays only for `egress.trustedCaPem` users | #2684, #3648 | Remove the patch, the Bundle and `egress.trustedCaPem` after the owner approves the removal of the public value |
 | The stub `PodMonitoring` CRD | The manifests hold a `PodMonitoring` object, and `ate-setup` stops without the CRD | #2589 | The stub |
 | PodMonitors in `substrate-workers` | Upstream ships only the GKE `PodMonitoring` kind | #2589 | The PodMonitors |
 | gVisor class only | microVM assets need a cloud CLI outside kind | none known | `sandboxClasses: gvisor` in the chart |

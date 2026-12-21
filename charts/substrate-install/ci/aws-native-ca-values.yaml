@@ -1,0 +1,16 @@
+# AWS profile. Placeholder values: copy the file and set your own.
+image:
+  digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+storage:
+  profile: aws
+  bucket: example-snapshots
+  region: us-east-1
+config:
+  atenet:
+    egress:
+      upstreamCABundleConfigMap: egress-roots
+  clusterSize: size0
+  ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/example/sa/frontend
+  ateapi:
+    postgres:
+      storageClass: gp3

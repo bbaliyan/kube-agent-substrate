@@ -42,8 +42,16 @@ substrate-s3-credentials
 {{- end -}}
 {{- end -}}
 
+{{- /* The ConfigMap that ate-setup mounts as the roots of the egress gateway (NAME or NAME/KEY), or empty. Upstream reads it from the install document, so the chart passes it on and checks only the conflict with egress.trustedCaPem. */ -}}
+{{- define "substrate-install.nativeEgressCa" -}}
+{{- trim (dig "atenet" "egress" "upstreamCABundleConfigMap" "" .Values.config) -}}
+{{- end -}}
+
 {{- /* The install document. The chart sets the image source and the sandbox class, so a value cannot change them. */ -}}
 {{- define "substrate-install.document" -}}
+{{- if and (include "substrate-install.nativeEgressCa" .) (trim .Values.egress.trustedCaPem) -}}
+{{- fail "egress.trustedCaPem and config.atenet.egress.upstreamCABundleConfigMap both set the roots of the egress gateway. Set one of them." -}}
+{{- end -}}
 {{- $doc := deepCopy .Values.config -}}
 {{- $_ := set $doc "context" (include "substrate-install.contextName" .) -}}
 {{- /* ate-setup models a cluster that is not kind as GCS and needs these two. S3 uses neither, so a value cannot change them. */ -}}

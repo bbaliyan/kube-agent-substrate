@@ -21,6 +21,12 @@ config:
   rolloutTimeout: 5m0s
   atenet:
     dataplane: envoy
+    # To trust a private CA on the egress gateway, name a ConfigMap in ate-system, as NAME or NAME/KEY
+    # (default key ca.crt). Its PEM bundle replaces the roots of the gateway, so it must hold the public roots
+    # too. ate-setup refuses a missing or malformed bundle. Create the ConfigMap before the install.
+    # Do not set egress.trustedCaPem as well. See the README, section Trust a private CA on the egress gateway.
+    # egress:
+    #   upstreamCABundleConfigMap: egress-roots
   # Optional: set storage.snapshotLocation to s3://<storage.bucket> or a prefix
   # inside that bucket. The chart derives s3://<storage.bucket>/ by default.
 
@@ -81,7 +87,8 @@ selinux:
 
 # The egress gateway ends the TLS of an actor and starts it again toward the real server. It checks the
 # certificate of that server against one file, which holds the public roots only. A server behind a private
-# CA fails with a 503 (upstream_failure TLS_error). Set the PEM of that CA in trustedCaPem. A trust-manager
+# CA fails with a 503 (upstream_failure TLS_error). Prefer config.atenet.egress.upstreamCABundleConfigMap
+# (below), which upstream supports. It cannot be set together with trustedCaPem. Set the PEM of that CA in trustedCaPem. A trust-manager
 # Bundle then makes a bundle of the default roots and your CA, and a patch mounts it over the file.
 # It needs trust-manager with its default CA package. Empty changes nothing.
 egress:

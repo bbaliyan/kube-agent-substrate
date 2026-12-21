@@ -139,7 +139,21 @@
         "gcp": { "type": "object" },
         "clusterSize": { "type": "string" },
         "rolloutTimeout": { "type": "string" },
-        "atenet": { "type": "object" },
+        "atenet": {
+          "type": "object",
+          "properties": {
+            "egress": {
+              "type": "object",
+              "properties": {
+                "upstreamCABundleConfigMap": {
+                  "type": "string",
+                  "pattern": "^([a-z0-9]([-a-z0-9.]*[a-z0-9])?(/[A-Za-z0-9._-]+)?)?$",
+                  "description": "ConfigMap in ate-system, as NAME or NAME/KEY (default key ca.crt). Its PEM replaces the roots that the egress gateway trusts. Do not set it together with egress.trustedCaPem."
+                }
+              }
+            }
+          }
+        },
         "storage": {
           "type": "object",
           "properties": {

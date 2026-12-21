@@ -10,6 +10,8 @@
 #
 # Needs docker, kubectl, helm, jq, curl and openssl. POLICY_RELOAD=1 (make test-integration-policy-reload)
 # installs the credential provider, verifies the reload of its policy and stops before the snapshot steps.
+# GATEWAY=1 (make test-integration-gateway) installs the provider and runs gateway.sh in place of the snapshot steps:
+# requests of an actor through the egress gateway.
 # Set KEEP_CLUSTER=1 to keep the cluster and the registry. Set KIND to use a kind binary that you already have.
 #
 # Isolation: the run creates a kind cluster and a registry container, and deletes only those. It never deletes a
@@ -32,7 +34,9 @@ here="$root/tests/integration"
 
 pinned() { sed -n "s/^$1: *//p" "$here/versions.yaml"; }
 
-if [ "${POLICY_RELOAD:-0}" = 1 ]; then default_cluster=substrate-int-policy; else default_cluster=substrate-int; fi
+if [ "${GATEWAY:-0}" = 1 ]; then default_cluster=substrate-int-gateway
+elif [ "${POLICY_RELOAD:-0}" = 1 ]; then default_cluster=substrate-int-policy
+else default_cluster=substrate-int; fi
 cluster="${KIND_CLUSTER_NAME:-$default_cluster}"
 registry_name="$cluster-registry"
 # What this run created. The cleanup deletes these and nothing else.
@@ -151,9 +155,9 @@ refresh_token() {
 # The proxy uses the ate-client identity that kubectl ate creates from the kubeconfig.
 proxy_port=$((20000 + RANDOM % 20000))
 start_proxy() {
-  kubectl-ate --preview proxy actor counter "$proxy_port:80" -a harness >"$logs/proxy.log" 2>&1 &
+  kubectl-ate --preview proxy actor "${1:-counter}" "$proxy_port:80" -a "${2:-harness}" >"$logs/proxy.log" 2>&1 &
   proxy_pid=$!
-  wait_for 60 "the proxy answers" curl -sf -m 20 "http://127.0.0.1:$proxy_port/readyz"
+  wait_for 60 "the proxy answers" curl -sf -m 20 "http://127.0.0.1:$proxy_port${3:-/readyz}"
 }
 counters() {
   local raw
@@ -231,8 +235,20 @@ make --no-print-directory image IMAGE="$push_base/substrate-install:$substrate_t
 build_install=$!
 make --no-print-directory image-registration REGISTRATION_IMAGE="$push_base/substrate-registration:$substrate_tag" >"$logs/build-registration.log" 2>&1 &
 build_registration=$!
-docker build --tag "$push_base/counter:$substrate_tag" tests/integration/counter >"$logs/build-counter.log" 2>&1 &
-build_counter=$!
+substrate_commit="$(sed -n 's/^ARG SUBSTRATE_COMMIT=//p' images/substrate-install/Dockerfile | head -1)"
+build_samples() {
+  local target
+  if [ "${GATEWAY:-0}" != 1 ]; then
+    docker build --tag "$push_base/counter:$substrate_tag" tests/integration/counter
+    return
+  fi
+  for target in probe origin; do
+    docker build --target "$target" --tag "$push_base/$target:$substrate_tag" --build-arg "SUBSTRATE_TAG=$substrate_tag" \
+      --build-arg "SUBSTRATE_COMMIT=$substrate_commit" tests/integration/gateway || return 1
+  done
+}
+build_samples >"$logs/build-samples.log" 2>&1 &
+build_sample=$!
 
 step "Create the kind cluster"
 # The run does not own the cluster yet. If kind fails, it deletes nothing by name: a late collision with a cluster of
@@ -263,7 +279,7 @@ cluster_base="$registry_ip:5000"
 step "Wait for the builds and push the images"
 wait "$build_install" || { tail -20 "$logs/build-install.log"; fail "the install image build failed"; }
 wait "$build_registration" || { tail -20 "$logs/build-registration.log"; fail "the registration image build failed"; }
-wait "$build_counter" || { tail -20 "$logs/build-counter.log"; fail "the counter image build failed"; }
+wait "$build_sample" || { tail -20 "$logs/build-samples.log"; fail "the sample image build failed"; }
 digest_of() {
   local try
   for try in 1 2 3; do
@@ -281,10 +297,23 @@ digest_of() {
 }
 install_digest="$(digest_of substrate-install)"
 registration_digest="$(digest_of substrate-registration)"
-counter_digest="$(digest_of counter)"
-[ -n "$install_digest" ] && [ -n "$registration_digest" ] && [ -n "$counter_digest" ] || fail "a push gave no digest (see $logs/push.log)"
-log "install $install_digest registration $registration_digest counter $counter_digest"
-counter_image="$cluster_base/counter@$counter_digest"
+[ -n "$install_digest" ] && [ -n "$registration_digest" ] || fail "a push gave no digest (see $logs/push.log)"
+log "install $install_digest registration $registration_digest"
+# Pushes a sample image and prints the reference that the nodes pull.
+push_sample() {
+  local digest
+  digest="$(digest_of "$1")"
+  [ -n "$digest" ] || fail "the push of $1 gave no digest (see $logs/push.log)"
+  printf '%s/%s@%s\n' "$cluster_base" "$1" "$digest"
+}
+if [ "${GATEWAY:-0}" = 1 ]; then
+  probe_image="$(push_sample probe)"
+  origin_image="$(push_sample origin)"
+  log "probe $probe_image origin $origin_image"
+else
+  counter_image="$(push_sample counter)"
+  log "counter $counter_image"
+fi
 
 # The tag of the counter build must be the release that the install image holds.
 test "$(sed -n 's/^ARG SUBSTRATE_COMMIT=//p' tests/integration/counter/Dockerfile)" = "$(sed -n 's/^ARG SUBSTRATE_COMMIT=//p' images/substrate-install/Dockerfile | head -1)" ||
@@ -316,7 +345,7 @@ kubectl -n ate-system wait --for=condition=complete job/rustfs-bucket-init --tim
 step "Install the control plane with the substrate-install chart"
 kubectl create namespace "$release_ns" >/dev/null
 policy_values=()
-[ "${POLICY_RELOAD:-0}" != 1 ] || policy_values=(-f "$here/credential-provider-values.yaml")
+[ "${POLICY_RELOAD:-0}${GATEWAY:-0}" = 00 ] || policy_values=(-f "$here/credential-provider-values.yaml")
 install_chart() {
   helm upgrade --install substrate-install charts/substrate-install -n "$release_ns" \
     -f "$here/install-values.yaml" ${policy_values[@]+"${policy_values[@]}"} \
@@ -335,6 +364,32 @@ pod_unchanged() {
   local now
   now="$(kubectl -n ate-system get pod "$1" -o json | jq -c '{uid: .metadata.uid, deleting: (.metadata.deletionTimestamp != null), restarts: ([.status.containerStatuses[]?.restartCount] | add // 0)}')" || return 1
   [ "$now" = "{\"uid\":\"$2\",\"deleting\":false,\"restarts\":$3}" ]
+}
+
+# Picks the one provider pod and forwards its status page. Then policy_state, policy_is, set_policy and
+# provider_unchanged work. $1 and $2 are the atespace and the namespace of the grant that the status must show.
+watch_provider() {
+  watched_atespace="$1" watched_namespace="$2"
+  kubectl -n ate-system rollout status deployment/k8s-credential-provider --timeout=300s >/dev/null
+  provider_json="$(select_pod app=k8s-credential-provider)" || fail "no single ready provider pod: $(kubectl -n ate-system get pods -l app=k8s-credential-provider --no-headers 2>&1 | tr '\n' ';')"
+  provider="$(jq -r .name <<<"$provider_json")"
+  provider_uid="$(jq -r .uid <<<"$provider_json")"
+  provider_restarts="$(jq -r .restarts <<<"$provider_json")"
+  provider_unchanged() { pod_unchanged "$provider" "$provider_uid" "$provider_restarts"; }
+  # A random local port on the loopback of the host. The provider listens on the loopback of its pod only.
+  kubectl -n ate-system port-forward "pod/$provider" :4040 >"$logs/provider-port-forward.log" 2>&1 &
+  forward_pid=$!
+  wait_for 60 "the port-forward to $provider" grep -q '^Forwarding from 127.0.0.1:' "$logs/provider-port-forward.log"
+  provider_port="$(sed -n 's/^Forwarding from 127.0.0.1:\([0-9]*\) .*/\1/p' "$logs/provider-port-forward.log" | head -1)"
+  policy_state() {
+    curl -sf --max-time 5 "http://127.0.0.1:$provider_port/statusz?format=json" |
+      jq -c --arg atespace "$watched_atespace" --arg namespace "$watched_namespace" -f "$here/policy-status.jq"
+  }
+  policy_is() { [ "$(policy_state 2>/dev/null)" = "{\"granted\":$1,\"error\":$2}" ]; }
+  set_policy() {
+    kubectl -n ate-system patch configmap k8s-credential-provider-namespace-policy --type merge \
+      -p "$(jq -nc --arg policy "$1" '{data: {"namespace-policy.yaml": $policy}}')" >/dev/null
+  }
 }
 
 step "Verify the native CA bundle of the egress gateway: mount, rotation and a malformed update"
@@ -379,26 +434,7 @@ if [ "${POLICY_RELOAD:-0}" = 1 ]; then
   # What it does not do: send a Resolve call through the gateway. The provider accepts only the identity of the gateway,
   # and the sample actor makes no request through it, so the refusal of a request is covered by the Go tests of the
   # release (make test-upstream-provider-reload) and not by this run.
-  kubectl -n ate-system rollout status deployment/k8s-credential-provider --timeout=300s >/dev/null
-  provider_json="$(select_pod app=k8s-credential-provider)" || fail "no single ready provider pod: $(kubectl -n ate-system get pods -l app=k8s-credential-provider --no-headers 2>&1 | tr '\n' ';')"
-  provider="$(jq -r .name <<<"$provider_json")"
-  provider_uid="$(jq -r .uid <<<"$provider_json")"
-  provider_restarts="$(jq -r .restarts <<<"$provider_json")"
-  provider_unchanged() { pod_unchanged "$provider" "$provider_uid" "$provider_restarts"; }
-  # A random local port on the loopback of the host. The provider listens on the loopback of its pod only.
-  kubectl -n ate-system port-forward "pod/$provider" :4040 >"$logs/provider-port-forward.log" 2>&1 &
-  forward_pid=$!
-  wait_for 60 "the port-forward to $provider" grep -q '^Forwarding from 127.0.0.1:' "$logs/provider-port-forward.log"
-  provider_port="$(sed -n 's/^Forwarding from 127.0.0.1:\([0-9]*\) .*/\1/p' "$logs/provider-port-forward.log" | head -1)"
-  policy_state() {
-    curl -sf --max-time 5 "http://127.0.0.1:$provider_port/statusz?format=json" |
-      jq -c --arg atespace policy-probe --arg namespace policy-probe-ns -f "$here/policy-status.jq"
-  }
-  policy_is() { [ "$(policy_state 2>/dev/null)" = "{\"granted\":$1,\"error\":$2}" ]; }
-  set_policy() {
-    kubectl -n ate-system patch configmap k8s-credential-provider-namespace-policy --type merge \
-      -p "$(jq -nc --arg policy "$1" '{data: {"namespace-policy.yaml": $policy}}')" >/dev/null
-  }
+  watch_provider policy-probe policy-probe-ns
   start_state="$(policy_state 2>&1)" || fail "the status page of the provider cannot show a policy: $start_state"
   [ "$start_state" = '{"granted":false,"error":false}' ] || fail "the provider starts with another policy than the empty one: $start_state"
   log "provider pod $provider ($provider_uid) starts with no grant for policy-probe"
@@ -475,6 +511,15 @@ rerun_registration() {
   kubectl -n "$release_ns" wait pod -l app.kubernetes.io/part-of=substrate-registration --for=delete --timeout=120s >/dev/null
   install_registration "$@"
 }
+
+if [ "${GATEWAY:-0}" = 1 ]; then
+  # shellcheck source=tests/integration/gateway.sh
+  . "$here/gateway.sh"
+  step "Done"
+  log "Passed in $((SECONDS - started)) seconds. The snapshot steps are skipped in this mode."
+  printf '%s\n' "${timings[@]}" >"$logs/timings.txt"
+  exit 0
+fi
 
 step "Register the sample actor with the substrate-registration chart"
 install_actor || fail "the substrate-actor chart did not install"

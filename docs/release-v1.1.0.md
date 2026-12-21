@@ -65,32 +65,45 @@ A read of the status page makes the provider reread the file. So the policy time
 - The install and registration images of this release are not published. Their digests do not exist yet.
 - The AWS and S3-compatible examples are not rendered against published images. A real install on AWS, with IAM access to S3, is not run.
 - arm64 is not run at runtime. CI only builds the arm64 images.
-- TLS is not tested. No test sends a request to an origin that a private CA signs, or to an untrusted issuer. The kind runs do not use TLS to the object store.
-- Enforcement is not tested. The status page reports the grants that the provider loaded, not a refused or allowed request. No test sends a credential request through the gateway: the provider accepts only the identity of the gateway. `make test-upstream-provider-reload` calls the authorizer in process and sends no gRPC call. CI does not run it or `make test-integration-policy-reload`.
+- The gateway test (below) is not run yet, so there is no evidence for TLS trust or enforcement. The kind runs do not use TLS to the object store.
+- `make test-upstream-provider-reload` calls the authorizer in process and sends no gRPC call. CI does not run it, `make test-integration-policy-reload` or `make test-integration-gateway`.
 - The OTLP hash on `k8s-credential-provider` is verified on the real v1.1.0 manifest (`make test-image`). No cluster has shown that the provider pod rolls when the `otlp` values change, or that a policy-only change leaves it alone.
 - The comment in `charts/substrate-install/templates/_helpers.tpl` that `atelet` exits when `ATE_STORAGE_BACKEND` is set was written for v1.0.1. These runs did not verify that it still holds.
 - The refusal and failure paths of `tests/integration/run.sh` are verified only with mocked tools (`make test-integration-isolation`).
 
 ## The data plane through the gateway
 
-No test in this repo sends a request through the egress gateway. The upstream tests below do, but they cannot run on the kind cluster of `tests/integration/run.sh` without more work than this repo should carry. All paths are in the pinned commit.
+`make test-integration-gateway` sends requests of an actor through the egress gateway that the chart installed. It is manual, and CI does not run it. No run of it is recorded here yet.
 
-What upstream has:
+The test uses the fixtures of the pinned release, built by `tests/integration/gateway/Dockerfile`:
 
-- `internal/e2e/suites/egressmitm/upstreamcabundle_test.go:62` (`TestEgressUpstreamCABundle`) skips unless `E2E_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP` is set. It makes an origin with a private CA (`:128`). A cleartext fetch must give 200 (`:94`), and an HTTPS fetch must give 503 (`:98`). It then adds the CA to the bundle (`:103`) and waits for 200 with no gateway restart (`:114`, `:120`). It uses no public origin: `hack/setup-e2e-egress-ca-bundle-kind.sh:51` and `:59` only copy the public roots of the gateway image into the bundle.
-- `internal/e2e/suites/egresscredinject/egresscredinject_test.go:142` (`TestActorEgressCredentialInjection`) verifies that the origin receives the injected credential (`:109-120`), that no header is added when the actor sends none, and that a namespace outside the policy gives 403 (`:300-303`). It has no revoke step. `internal/e2e/credprovider.go:66` applies the policy and restarts the provider (`:100`), so it does not test the reload.
+- The probe actor fetches the URL that a request names.
+- Three synthetic HTTPS origins run in the cluster. Each has a certificate of its own test CA.
 
-Why they do not run here:
+The roots of the gateway come from `config.atenet.egress.upstreamCABundleConfigMap`. The test patches nothing on the gateway.
 
-1. Both tests are Go tests of the upstream module `internal/e2e`. They build their origin and probe images with `ko` (`internal/e2e/manifest.go:114`). The kind nodes of this harness reach the registry only at its address on the kind network, so the `KO_DOCKER_REPO` that the host pushes to is not the address that the nodes pull from.
-2. The CA test reinstalls the gateway with `go run ./cmd/ate-setup deploy atenet` (`hack/setup-e2e-egress-ca-bundle-kind.sh:80-83`). That replaces the gateway that this chart's Job installed, so it would not test this chart's pass-through.
-3. `hack/setup-e2e-egress-tls-kind.sh:78` patches the gateway Deployment with its own init container and volume, so that it trusts the origins of the suites. The CA test runs it first (`.github/workflows/pr-workflow.yaml:394`). This chart does not render that patch, and a `helm upgrade` can undo it.
-4. Both tests deploy a probe actor that fetches URLs (`internal/e2e/probe.go:86`), built with `ko`. The sample actor of this harness only counts.
+It verifies:
 
-Smallest runtime procedure that is not guesswork, on a disposable kind cluster that only you own:
+- A request without the credential header gets 200, and no header is added.
+- Before the grant the credential request gets 403. After the grant the origin receives the injected credential.
+- After the revoke the request gets 403.
+- A malformed policy file keeps the last good policy, both after a grant and after a revoke. A valid file recovers it.
+- The provider pod keeps its uid and does not restart in these steps.
+- An origin of an untrusted CA gets 503, and the gateway log gives `CERTIFICATE_VERIFY_FAILED`.
+- A rotation of the bundle from one CA to another moves the trust from one origin to the other.
+- A bundle of the public roots and two private CAs trusts both origins, and still refuses the third.
+- No log of the gateway, the provider, the router or `atelet` holds the credential.
 
-1. Check out the pinned commit of the upstream repo, and follow `hack/setup-e2e-egress-ca-bundle-kind.sh` and the header of `TestEgressUpstreamCABundle` for the CA test. This shows that the pinned gateway does what the native setting says. It does not show that this chart passes the setting on.
-2. Follow the header of `TestActorEgressCredentialInjection` (`go run ./cmd/ate-setup --kind deploy atenet --credential-provider='{"name":"k8s.io"}'`, then `hack/setup-e2e-egress-tls-kind.sh`, then `hack/run-e2e-kind.sh ./internal/e2e/suites/egresscredinject`) for the grant and the default deny.
-3. For a revoke through the gateway, edit the policy ConfigMap after step 2 and fetch the echo origin again. No upstream test does this, so the procedure is new, and the result is evidence for this repo only.
+Run it on a host with Docker, `kubectl`, `helm`, `jq`, `curl` and `openssl`:
 
-To test this chart instead, the harness needs an actor image that fetches a URL and a node-reachable registry address for `ko`. Both are new work, and neither is started here.
+1. Run `make test-integration-gateway`.
+2. To keep the cluster after a failure, run `KEEP_CLUSTER=1 make test-integration-gateway`.
+
+The test does not cover:
+
+- A real publicly signed origin. The mixed bundle holds the public roots, but no request leaves the cluster.
+- Credential injection over cleartext HTTP, token exchange and actor JWTs. The upstream suite `egresscredinject` covers them.
+- A change of the value of the Secret.
+- The AgentGateway data plane, and arm64 unless the host is arm64.
+
+The upstream suites `egressmitm` and `egresscredinject` are not run. They build their images with `ko` and change the gateway with `ate-setup` or `kubectl patch`, so they do not test what this chart installs.

@@ -1,0 +1,45 @@
+# One synthetic HTTPS origin. gateway.sh replaces ORIGIN_NAME and ORIGIN_IMAGE, and creates the TLS Secret.
+# The Service maps 443 to the HTTPS listener of the test server.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ORIGIN_NAME
+  namespace: egress-origins
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: ORIGIN_NAME}
+  template:
+    metadata:
+      labels: {app: ORIGIN_NAME}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: origin
+          image: ORIGIN_IMAGE
+          command: [/testserver, http, --tls-cert=/tls/tls.crt, --tls-key=/tls/tls.key]
+          readinessProbe:
+            tcpSocket: {port: 8443}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 65532
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+      volumes:
+        - name: tls
+          secret: {secretName: ORIGIN_NAME-tls}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ORIGIN_NAME
+  namespace: egress-origins
+spec:
+  selector: {app: ORIGIN_NAME}
+  ports:
+    - {name: https, port: 443, targetPort: 8443}

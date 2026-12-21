@@ -9,7 +9,7 @@
 #
 # image, test-image and test-integration need Docker. test-integration also needs kubectl, helm, jq, curl and openssl. Run them on the host, not in the devenv image.
 # CI runs test-commit, test-image, test-image-registration, verify-release-upstream and test-integration.
-# Manual only, never in CI: test-integration-policy-reload and test-upstream-provider-reload.
+# Manual only, never in CI: test-integration-gateway, test-integration-policy-reload and test-upstream-provider-reload.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -21,7 +21,7 @@ REGISTRATION_IMAGE ?= substrate-registration:local
 PLATFORM ?=
 export REQUIRE_SIGNOFF := 0
 
-.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-integration-isolation test-upstream-provider-reload test-integration-policy-reload verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
+.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-integration-isolation test-upstream-provider-reload test-integration-policy-reload test-integration-gateway verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
 
 test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-integration-isolation test-examples commit-messages
 
@@ -197,6 +197,13 @@ test-upstream-provider-reload:
 # the snapshot steps. It uses its own cluster name, substrate-int-policy, and refuses to start if that name is in use.
 test-integration-policy-reload:
 	POLICY_RELOAD=1 bash tests/integration/run.sh
+
+# Manual only. CI never runs it. A probe actor sends requests through the egress gateway that the chart installed,
+# to synthetic origins in the cluster: credential injection before a grant, after it and after a revoke, a
+# malformed policy, an untrusted issuer, a CA rotation and a mixed bundle. It uses its own cluster name,
+# substrate-int-gateway. See tests/integration/gateway.sh.
+test-integration-gateway:
+	GATEWAY=1 bash tests/integration/run.sh
 
 # Reads the upstream state for the pins. Needs the network, gh and docker with buildx. It is not part of
 # test-commit. It checks that the tag points at the pinned commit, that both kubectl-ate files have the pinned

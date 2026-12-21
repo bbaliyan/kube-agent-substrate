@@ -47,3 +47,27 @@ The digest of the worker image is not an input of the install hash, because the 
 - `tests/integration/run.sh` now refuses a cluster name or registry name that is in use, or a failed `docker ps`, and deletes only what it created: the registry by its id, and the cluster only after `kind create` succeeded and its recorded node is still the one with the label. If `kind create` fails it deletes nothing, and a node container may remain. Before this change it removed a registry with its name at the start and deleted the cluster of its name at the end. `make test-integration-isolation` verifies this with mocked tools. It has not run against a real Docker daemon.
 - The OTLP hash on `k8s-credential-provider` is verified on the real v1.1.0 manifest (`make test-image`). No cluster has shown that the provider pod rolls when the `otlp` values change, or that a policy-only change leaves it alone.
 - The comment in `charts/substrate-install/templates/_helpers.tpl` that `atelet` exits when `ATE_STORAGE_BACKEND` is set was written for v1.0.1. Only a real install shows if it still holds.
+
+## The data plane through the gateway
+
+No test in this repo sends a request through the egress gateway. The upstream tests below do, but they cannot run on the kind cluster of `tests/integration/run.sh` without more work than this repo should carry. All paths are in the pinned commit.
+
+What upstream has:
+
+- `internal/e2e/suites/egressmitm/upstreamcabundle_test.go:62` (`TestEgressUpstreamCABundle`) skips unless `E2E_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP` is set. It makes an origin with a private CA (`:128`). A cleartext fetch must give 200 (`:94`), and an HTTPS fetch must give 503 (`:98`). It then adds the CA to the bundle (`:103`) and waits for 200 with no gateway restart (`:114`, `:120`). It uses no public origin: `hack/setup-e2e-egress-ca-bundle-kind.sh:51` and `:59` only copy the public roots of the gateway image into the bundle.
+- `internal/e2e/suites/egresscredinject/egresscredinject_test.go:142` (`TestActorEgressCredentialInjection`) verifies that the origin receives the injected credential (`:109-120`), that no header is added when the actor sends none, and that a namespace outside the policy gives 403 (`:300-303`). It has no revoke step. `internal/e2e/credprovider.go:66` applies the policy and restarts the provider (`:100`), so it does not test the reload.
+
+Why they do not run here:
+
+1. Both tests are Go tests of the upstream module `internal/e2e`. They build their origin and probe images with `ko` (`internal/e2e/manifest.go:114`). The kind nodes of this harness reach the registry only at its address on the kind network, so the `KO_DOCKER_REPO` that the host pushes to is not the address that the nodes pull from.
+2. The CA test reinstalls the gateway with `go run ./cmd/ate-setup deploy atenet` (`hack/setup-e2e-egress-ca-bundle-kind.sh:80-83`). That replaces the gateway that this chart's Job installed, so it would not test this chart's pass-through.
+3. `hack/setup-e2e-egress-tls-kind.sh:78` patches the gateway Deployment with its own init container and volume, so that it trusts the origins of the suites. The CA test runs it first (`.github/workflows/pr-workflow.yaml:394`). This chart does not render that patch, and a `helm upgrade` can undo it.
+4. Both tests deploy a probe actor that fetches URLs (`internal/e2e/probe.go:86`), built with `ko`. The sample actor of this harness only counts.
+
+Smallest runtime procedure that is not guesswork, on a disposable kind cluster that only you own:
+
+1. Check out the pinned commit of the upstream repo, and follow `hack/setup-e2e-egress-ca-bundle-kind.sh` and the header of `TestEgressUpstreamCABundle` for the CA test. This shows that the pinned gateway does what the native setting says. It does not show that this chart passes the setting on.
+2. Follow the header of `TestActorEgressCredentialInjection` (`go run ./cmd/ate-setup --kind deploy atenet --credential-provider='{"name":"k8s.io"}'`, then `hack/setup-e2e-egress-tls-kind.sh`, then `hack/run-e2e-kind.sh ./internal/e2e/suites/egresscredinject`) for the grant and the default deny.
+3. For a revoke through the gateway, edit the policy ConfigMap after step 2 and fetch the echo origin again. No upstream test does this, so the procedure is new, and the result is evidence for this repo only.
+
+To test this chart instead, the harness needs an actor image that fetches a URL and a node-reachable registry address for `ko`. Both are new work, and neither is started here.

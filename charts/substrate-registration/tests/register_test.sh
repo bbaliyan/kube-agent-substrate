@@ -7,7 +7,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/bin" "$work/state"/{atespaces,templates,actors,policies,access} "$work/actors/web"
+mkdir -p "$work/tmp" "$work/bin" "$work/state"/{atespaces,templates,actors,policies,access} "$work/actors/web"
 
 cat >"$work/bin/kubectl-ate" <<'STUB'
 #!/usr/bin/env bash
@@ -58,9 +58,18 @@ case "$verb $kind" in
     else echo '{"status":{"goldenSnapshotStatus":{"goldenTag":{"atespace":"apps","name":"golden"}}}}'; fi ;;
   "get actor-templates")
     [ ! -e "$s/fail-list-templates" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
+    [ ! -e "$s/malformed-template-list" ] || { echo '{"actorTemplates":[{"metadata":'; exit 0; }
+    [ ! -e "$s/empty-template-list" ] || exit 0
+    # The Job writes the list under its work directory. A directory in the way makes the write fail.
+    # The newest temporary directory of the default place is the work directory of the Job that calls.
+    if [ -e "$s/block-write" ]; then d="$(ls -dt "$(dirname "$(mktemp -u)")"/tmp.* | head -1)"; mkdir -p "$d/templates.json"; fi
     # The uid of a template is "uid-" and its name. The server names the golden actor of a template after the uid.
-    if [ -e "$s/no-template-uid" ]; then names_in templates | jq -R '{metadata:{name:.}}' | jq -s '{actorTemplates:.}'
-    else names_in templates | jq -R '{metadata:{name:., uid:("uid-" + .)}}' | jq -s '{actorTemplates:.}'; fi ;;
+    # A long list: the file "big-template-list" holds the number of extra templates. The size goes to "list-bytes".
+    {
+      names_in templates
+      if [ -e "$s/big-template-list" ]; then for i in $(seq 1 "$(cat "$s/big-template-list")"); do echo "padding-$i-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; done; fi
+    } | { if [ -e "$s/no-template-uid" ]; then jq -R '{metadata:{name:.}}'; else jq -R '{metadata:{name:., uid:("uid-" + .)}}'; fi; } | jq -s '{actorTemplates:.}' >"$s/list.out"
+    wc -c <"$s/list.out" | tr -d ' ' >"$s/list-bytes"; cat "$s/list.out" ;;
   "create actor-template")
     # The server forbids a snapshot location unless the client sends the preview flag.
     [ "$preview" = 1 ] || { echo "rpc error: code = InvalidArgument desc = actor_template.snapshot_config.storage_location: Forbidden" >&2; exit 1; }
@@ -73,6 +82,8 @@ case "$verb $kind" in
     rec "delete actor-template $name"; rm -f "$s/templates/$(key "$name")" ;;
   "get actors")
     [ ! -e "$s/fail-list-actors" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
+    [ ! -e "$s/malformed-actor-list" ] || { echo '{"actors":[{"metadata":'; exit 0; }
+    [ ! -e "$s/null-actor-list" ] || { echo null; exit 0; }
     for n in $(names_in actors); do
       read -r t _ <"$s/actors/$(key "$n")" || true
       jq -n --arg n "$n" --arg t "${t:-}" '{metadata:{name:$n},actorTemplate:{name:$t}}'
@@ -164,13 +175,13 @@ chmod +x "$work/bin/"*
 
 run() {
   : >"$work/state/calls"
-  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="${plan_file:-$work/plan}" BINDINGS="$work/bindings" \
+  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="${plan_file:-$work/plan}" BINDINGS="$work/bindings" TMPDIR="$work/tmp" \
     POLL_SECONDS=0 WAIT_SECONDS="${wait_seconds:-1}" bash "$here/../files/register.sh" >"$work/out" 2>&1
 }
 
 run_unregister() {
   : >"$work/state/calls"
-  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="${plan_file:-$work/plan}" BINDINGS="$work/bindings"     POLL_SECONDS=0 WAIT_SECONDS=1 bash "$here/../files/register.sh" unregister >"$work/out" 2>&1
+  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="${plan_file:-$work/plan}" BINDINGS="$work/bindings" TMPDIR="$work/tmp" POLL_SECONDS=0 WAIT_SECONDS=1 bash "$here/../files/register.sh" unregister >"$work/out" 2>&1
 }
 
 pass() { run || { cat "$work/out"; echo "FAIL: $1 (the script failed)" >&2; exit 1; }; }
@@ -185,6 +196,10 @@ expect_calls() {
   fi
   echo "ok: $2"
 }
+
+# Assertions on the log. Each one fails the suite itself: a bare "! grep" and a "grep && grep" do not stop "set -e".
+must_match() { grep -q -- "$1" "$work/out" || { echo "FAIL: $2 (the log lacks: $1)" >&2; cat "$work/out" >&2; exit 1; }; }
+must_not_match() { if grep -q -- "$1" "$work/out"; then echo "FAIL: $2 (the log has: $1)" >&2; cat "$work/out" >&2; exit 1; fi; }
 
 # A run that must fail and leave the actor, its template and its egress policy as they were.
 # $1 is the expected message, $2 the name of the check, $3 the actor file before the run.
@@ -252,7 +267,7 @@ update actor web web-$t1
 " "a refused in-place update deletes and recreates nothing"
 [ -e "$work/state/templates/web-$t2" ] || { echo "FAIL: the template of the actor was deleted" >&2; exit 1; }
 grep -q "kubectl ate get actor web -a apps" "$work/out"
-! grep -q "kubectl ate delete" "$work/out"
+must_not_match "kubectl ate delete" "a refusal must not advise a delete"
 echo "ok: the refusal names a read-only command and gives no delete command"
 expect_refusal "refused the in-place update" "refused update, second run"
 expect_calls "update actor web web-$t1
@@ -292,7 +307,7 @@ expect_refusal "refused to revert" "crashed, no snapshot"
 expect_calls "revert actor web
 " "a crashed actor that cannot be reverted is left alone"
 grep -q "kubectl ate get actor web -a apps" "$work/out"
-! grep -q "kubectl ate delete" "$work/out"
+must_not_match "kubectl ate delete" "a refusal must not advise a delete"
 echo "ok: the refusal names a read-only command and gives no delete command"
 expect_refusal "refused to revert" "crashed, no snapshot, second run"
 expect_calls "revert actor web
@@ -365,7 +380,7 @@ echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
 touch "$work/state/refuse-update-and-run"
 if run; then echo "FAIL: a busy actor after a refused update did not fail the Job" >&2; exit 1; fi
 grep -q "FAILED: busy actors" "$work/out"
-! grep -q "kubectl ate delete" "$work/out"
+must_not_match "kubectl ate delete" "a refusal must not advise a delete"
 expect_calls "create actor-template web-$t1
 update actor web web-$t1
 " "an update that is refused because the actor started is reported as busy, not as a refusal to discard"
@@ -704,7 +719,8 @@ expect_calls "" "a repeat with the atespace gone succeeds"
 # PermissionDenied on the atespace read means not available: the hook logs once, then times out with the error.
 touch "$work/state/deny-atespace" "$work/state/atespaces/apps"
 if run_unregister; then echo "FAIL: a denied atespace read did not fail the hook" >&2; exit 1; fi
-grep -q "Waiting up to" "$work/out" && grep -q "Last error: .*PermissionDenied" "$work/out"
+must_match "Waiting up to" "a stuck hook logs the wait"
+must_match "Last error: .*PermissionDenied" "a stuck hook logs the last error"
 echo "ok: a stuck hook logs the wait and the last error"
 rm "$work/state/deny-global" "$work/state/deny-atespace"
 
@@ -903,7 +919,8 @@ if wait_seconds=2 run; then echo "FAIL: stuck actors did not fail the Job" >&2; 
 [ $((SECONDS - start)) -le 4 ] || { echo "FAIL: the waits added up to $((SECONDS - start)) seconds" >&2; exit 1; }
 [ "$(grep -c "Waiting up to" "$work/out")" = 1 ] || { echo "FAIL: each stuck actor waited the full time" >&2; cat "$work/out" >&2; exit 1; }
 [ "$(grep -c "still deleting" "$work/out")" -ge 2 ]
-grep -q "apps/web: " "$work/out" && grep -q "apps/web2: " "$work/out"
+must_match "apps/web: " "the first stuck actor is named"
+must_match "apps/web2: " "the second stuck actor is named"
 expect_calls "create actor-template web3-$t1
 create actor web3 web3-$t1
 create egress-policy web3
@@ -1005,3 +1022,53 @@ expect_calls "delete actor web2 @other
 delete actor-template web2-$t2 @other
 delete atespace other
 " "unregister of the second atespace deletes only its own objects"
+
+# A long list. The Job passes the lists to jq through files, because one argument of the command line has a size limit.
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
+: >"$work/bindings"
+configure "$t2" two
+touch "$work/state/templates/web-$t1"
+echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+pass "large list, setup"
+echo 3000 >"$work/state/big-template-list"
+touch "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/uid-web-$t1"
+echo "web-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/session-1"
+pass "large list, a golden actor and a real reference"
+expect_calls "" "a long template list, a golden actor and a real reference: the template stays"
+[ "$(cat "$work/state/list-bytes")" -gt 291800 ] || { echo "FAIL: the list is only $(cat "$work/state/list-bytes") bytes" >&2; exit 1; }
+rm "$work/state/actors/session-1"
+pass "large list, the golden actor only"
+expect_calls "delete actor-template web-$t1
+" "a long template list: the template that only the golden actor references is deleted"
+printf 'web apps web-%s egress-two\n' "$t1" >"$work/plan"
+touch "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/session-1"
+run_unregister || { cat "$work/out"; echo "FAIL: unregister with a long list failed" >&2; exit 1; }
+expect_calls "delete actor web
+" "unregister with a long list keeps the template that a real actor uses"
+rm "$work/state/big-template-list" "$work/state/actors/session-1"
+
+# A list that cannot be read, or is not what the Job expects, stops the sync and the hook before any template delete.
+configure "$t2" two
+rm -f "$work/state/templates"/*
+touch "$work/state/templates/web-$t2"
+echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+pass "malformed lists, setup"
+touch "$work/state/templates/web-$t1"
+for flag in malformed-template-list malformed-actor-list null-actor-list empty-template-list block-write; do
+  touch "$work/state/$flag"
+  if run; then echo "FAIL: $flag did not fail the sync" >&2; cat "$work/out" >&2; exit 1; fi
+  expect_calls "" "$flag stops the sync before any template delete"
+  [ -e "$work/state/templates/web-$t1" ] || { echo "FAIL: $flag lost a template" >&2; exit 1; }
+  rm "$work/state/$flag"
+done
+printf 'web apps web-%s egress-two\n' "$t1" >"$work/plan"
+for flag in malformed-template-list malformed-actor-list null-actor-list empty-template-list block-write; do
+  touch "$work/state/$flag" "$work/state/actors/web"
+  if run_unregister; then echo "FAIL: $flag did not fail unregister" >&2; cat "$work/out" >&2; exit 1; fi
+  expect_calls "delete actor web
+" "$flag stops unregister before any template delete"
+  [ -e "$work/state/templates/web-$t1" ] || { echo "FAIL: $flag lost a template in unregister" >&2; exit 1; }
+  rm "$work/state/$flag"
+done

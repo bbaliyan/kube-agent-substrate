@@ -398,7 +398,14 @@ Then install the chart with the same values file as the actor release, and set `
 7. If an actor has `warm: true` and is suspended, it resumes the actor.
 8. If an actor was busy or held, the Job fails and names the actor and the reason.
 
-A sync never deletes an actor. Only `unregister` deletes actors, and only those of its own plan. A held or busy actor keeps its state, its template and its egress policy, and the Job leaves its templates alone. The Job reads an actor again after each refusal and each change of state, so a state that moves during the run is never judged by an old read. Each step reads the live state first, so a retry is safe. The Job goes on with the other actors and the bindings when it holds an actor, and fails at the end with the reason for each. A wait for a deleting actor that times out holds the actor. After the first such timeout, later waits check once, so one stuck cluster adds one wait to the run. An Aborted answer means another operation holds the actor: the Job reads the actor again and tries again, up to 5 reads for each actor. A read of the egress policy that fails, other than NotFound, fails the Job.
+A sync never deletes an actor. Only `unregister` deletes actors, and only those of its own plan. A held or busy actor keeps its state, its template and its egress policy, and the Job leaves its templates alone. The Job reads an actor again after each refusal and each change of state, so it does not act on a read that an earlier step made old. Each step reads the live state first, so a retry is safe. The Job goes on with the other actors and the bindings when it holds an actor, and fails at the end with the reason for each. A wait for a deleting actor that times out holds the actor. After the first such timeout, later waits check once, so one stuck cluster adds one wait to the run. An Aborted answer means another operation holds the actor: the Job reads the actor again and tries again, up to 5 reads for each actor. A read of the egress policy that fails, other than NotFound, fails the Job.
+
+A race remains between the last read and the revert. `kubectl ate revert actor` in Substrate v1.1.0 has no flag for a version or uid guard, although the API accepts one, and the server accepts a revert from the running state too. If another client resumes a crashed actor after the Job has read it and before the revert arrives, the revert discards that running execution. To avoid this, take one of these steps before you sync while an actor is crashed:
+
+1. Stop or pause the clients that can resume the actor, such as a webhook sender or a wake-up job.
+2. Or revert the actor yourself once, with a client that sets the version guard, and then sync.
+
+The Job cannot set the guard until `kubectl ate` exposes it.
 
 | State of the actor | What the Job does | If it cannot |
 |---|---|---|

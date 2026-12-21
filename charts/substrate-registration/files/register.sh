@@ -252,17 +252,22 @@ delete_old_templates() {
 # build its golden snapshot. It lives in the atespace of the template, and its name is the uid of the template. It is
 # not a user of the template, and DeleteActorTemplate removes it. The Job ignores an actor only when its name is the
 # uid of the template that it references. Missing data keeps the reference: a template with no uid ignores nothing.
-# A failed list stops the script when the caller assigns the result with a plain assignment.
+# Both lists go to jq through files in the work directory: a list can be larger than one argument of the command line.
+# A list that is missing, cannot be written or read, is not valid JSON or is not one object fails the function, so the
+# caller stops before it deletes a template. The caller must assign the result with a plain assignment.
 templates_in_use() {
-  local actors
   fetch get actors -a "$1" || return 0
-  actors="$FETCHED"
+  printf '%s' "$FETCHED" >"$WORK/actors.json" || return 1
   fetch get actor-templates -a "$1" || return 0
-  jq -r --argjson templates "$FETCHED" '
-    ([$templates.actorTemplates[]? | select((.metadata.uid // "") != "") | {key: .metadata.name, value: .metadata.uid}] | from_entries) as $uid
-    | .actors[]? | . as $actor | $uid[$actor.actorTemplate.name // ""] as $golden
+  printf '%s' "$FETCHED" >"$WORK/templates.json" || return 1
+  jq -nr --slurpfile actors "$WORK/actors.json" --slurpfile templates "$WORK/templates.json" '
+    def one(what): if length == 1 and (.[0] | type) == "object" then .[0] else error(what + " is not one JSON object") end;
+    ($actors | one("the actor list")) as $actorList
+    | ($templates | one("the template list")) as $templateList
+    | ([$templateList.actorTemplates[]? | select((.metadata.uid // "") != "") | {key: .metadata.name, value: .metadata.uid}] | from_entries) as $uid
+    | $actorList.actors[]? | . as $actor | $uid[$actor.actorTemplate.name // ""] as $golden
     | select($golden == null or $actor.metadata.name != $golden)
-    | $actor.actorTemplate.name // empty' <<<"$actors"
+    | $actor.actorTemplate.name // empty'
 }
 
 # The server builds the golden snapshot of a new template: it starts a golden actor, takes a
@@ -380,7 +385,10 @@ warm_actor() {
 
 # Brings one actor to the template of the plan, or records why it did not. It sets SETTLED to 1 when the actor
 # uses the template, and to 0 when the actor is busy or held. It reads the actor again after each change of
-# state and after each refusal, up to 5 times, so a state that moves during the run is never judged by an old read.
+# state and after each refusal, up to 5 times, so it does not act on a read that an earlier step made old. A race stays
+# between the last read and the call: the revert of this release has no precondition flag in kubectl ate, and the
+# server accepts it from RUNNING. If another client resumes a crashed actor between the read and the revert, the revert
+# discards that execution. The API has a version guard that the client does not expose. See the README.
 # It never returns a failure: the caller goes on with the other actors, and the Job fails at the end.
 reconcile_actor() {
   local actor="$1" atespace="$2" template="$3" current state attempt diagnose status now

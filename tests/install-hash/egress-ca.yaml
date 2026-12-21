@@ -1,0 +1,6 @@
+# One valid change of one install input. A placeholder, not a real certificate.
+egress:
+  trustedCaPem: |
+    -----BEGIN CERTIFICATE-----
+    TESTPEM
+    -----END CERTIFICATE-----

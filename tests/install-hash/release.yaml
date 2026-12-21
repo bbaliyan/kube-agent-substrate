@@ -1,0 +1,3 @@
+# One valid change of one install input. make test-install-hash renders each file over ci/aws-values.yaml.
+substrate:
+  version: v9.9.9

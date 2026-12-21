@@ -81,18 +81,34 @@ test-release-pins:
 	echo "release pins agree on $$tag $$commit"
 
 # The Job and the config map of the install chart are named with a hash of the inputs. The same inputs must give
-# the same name, and each effective input must change it. The release name stays fixed, because the service account
-# name is an input.
+# the same name, and each effective input must change it. Each file in tests/install-hash is one valid change.
+# A render that fails, or a Job and a config map without the same hashed name, fails the target. Each file in
+# tests/install-hash/invalid must fail the render. The release name stays fixed, because the service account name
+# is an input.
 test-install-hash:
 	set -e; \
-	name() { helm template x charts/substrate-install -f charts/substrate-install/ci/aws-values.yaml "$$@" -s templates/job.yaml | sed -n 's/^  name: //p' | head -1; }; \
-	base=$$(name); test -n "$$base"; \
-	test "$$base" = "$$(name)" || { echo 'the same inputs give another name'; exit 1; }; \
-	test "$$base" = "$$(name --set substrate.version=$$(sed -n 's/^  version: //p' charts/substrate-install/values.yaml))" || { echo 'an input set to its default changes the name'; exit 1; }; \
-	for change in substrate.version=v9.9.9 image.digest=sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee storage.bucket=another-bucket storage.region=eu-west-1 otlp.enabled=false egress.trustedCaPem=pem 'env[0].name=X' substrate.imageRepository=registry.example.com/substrate; do \
-	  test "$$base" != "$$(name --set "$$change")" || { echo "an effective input does not change the name: $$change"; exit 1; }; \
+	jobname() { \
+	  out=$$(helm template x charts/substrate-install -f charts/substrate-install/ci/aws-values.yaml "$$@" -s templates/job.yaml -s templates/configmap.yaml 2>&1) || { echo "render failed: $$*"; echo "$$out" | tail -3; return 1; }; \
+	  names=$$(printf '%s\n' "$$out" | awk '/^kind:/{k=$$2} /^metadata:/{m=1;next} m&&/^  name:/{print k"="$$2; m=0}'); \
+	  job=$$(printf '%s\n' "$$names" | sed -n 's/^Job=//p'); config=$$(printf '%s\n' "$$names" | sed -n 's/^ConfigMap=//p'); \
+	  case "$$job" in *-substrate-install-[a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9][a-f0-9]) ;; *) echo "no hashed Job name: $$*"; return 1 ;; esac; \
+	  test "$$job" = "$$config" || { echo "the Job and the config map have other names: $$job $$config"; return 1; }; \
+	  printf '%s\n' "$$job"; \
+	}; \
+	base=$$(jobname); \
+	test "$$base" = "$$(jobname)" || { echo 'the same inputs give another name'; exit 1; }; \
+	test "$$base" = "$$(jobname --set substrate.version=$$(sed -n 's/^  version: //p' charts/substrate-install/values.yaml))" || { echo 'an input set to its default changes the name'; exit 1; }; \
+	changes=0; \
+	for file in tests/install-hash/*.yaml; do \
+	  other=$$(jobname -f "$$file") || exit 1; \
+	  test "$$base" != "$$other" || { echo "an effective input does not change the name: $$file"; exit 1; }; \
+	  changes=$$((changes + 1)); \
 	done; \
-	echo 'install hash is stable and sensitive'
+	test "$$changes" -ge 1; \
+	for file in tests/install-hash/invalid/*.yaml; do \
+	  if jobname -f "$$file" >/dev/null 2>&1; then echo "the chart accepts input that it must refuse: $$file"; exit 1; fi; \
+	done; \
+	echo "install hash is stable, and $$changes changes of inputs give another name"
 
 # Reads the upstream state for the pins. Needs the network, gh and docker with buildx. It is not part of
 # test-commit. It checks that the tag points at the pinned commit, that both kubectl-ate files have the pinned

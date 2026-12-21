@@ -137,7 +137,14 @@ gateway_log_has_refusal() {
   kubectl -n ate-system logs "pod/$gateway" -c envoy --since-time="$2" | grep -F "$1" | grep CERTIFICATE_VERIFY_FAILED >/dev/null
 }
 # A 503 can have another cause, so one try needs both the status and the log line.
-certificate_refused() { fetch_status "$1" 503 && gateway_log_has_refusal "$1" "$2"; }
+certificate_refused() {
+  if fetch_status "$1" 503; then
+    gateway_log_has_refusal "$1" "$2"
+    return
+  fi
+  [ -z "$(jq -r '.status // ""' <<<"$answer" 2>/dev/null)" ] || fail "unexpected response from untrusted $1: $(last_status)"
+  return 1
+}
 # The gateway refuses the certificate of the origin, and its log gives that reason.
 expect_untrusted() {
   local host="$1" since
@@ -184,6 +191,9 @@ step "Verify that no log holds the credential"
 scan_log() {
   local content
   content="$(kubectl -n "$1" logs "$2" --all-containers --tail=-1 2>&1)" || fail "no logs of $2"
+  kubectl -n "$1" get "$2" -o json | jq -e '
+    .status.containerStatuses | length > 0 and all(.[]; .restartCount == 0)
+  ' >/dev/null || fail "cannot verify complete logs for $2 after a restart or missing status"
   [[ "$content" != *"$token"* ]] || fail "a log of $2 holds the credential"
 }
 scan_pods() {

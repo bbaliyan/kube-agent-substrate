@@ -1,0 +1,4 @@
+# expect: egress.trustedCaPem was removed
+# Input that the chart must refuse: the removed input, even empty.
+egress:
+  trustedCaPem: ""

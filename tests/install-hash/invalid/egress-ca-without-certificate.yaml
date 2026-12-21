@@ -1,4 +1,0 @@
-# expect: at '/egress/trustedCaPem'
-# Input that the chart must refuse.
-egress:
-  trustedCaPem: not a certificate

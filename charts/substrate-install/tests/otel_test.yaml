@@ -175,23 +175,6 @@ tests:
           path: spec.template.spec.initContainers[4].name
           value: patch-egress
         template: templates/job.yaml
-      - notMatchRegex:
-          path: spec.template.spec.initContainers[4].command[2]
-          pattern: 'ca-certificates.crt" "\$dir/atenet-egress.yaml" \|\|'
-        template: templates/job.yaml
-
-  - it: builds the CA and the OTLP hash into the egress gateway together
-    set:
-      otlp.enabled: false
-      egress.trustedCaPem: |
-        -----BEGIN CERTIFICATE-----
-        MIIB
-        -----END CERTIFICATE-----
-    template: templates/configmap.yaml
-    asserts:
-      - matchRegex:
-          path: data["egress-build"]
-          pattern: '- \.\./patches/26-egress-trusted-ca\n\s+- \.\./patches/29-otel-restart-egress'
 
   - it: has no egress build with the defaults
     template: templates/job.yaml

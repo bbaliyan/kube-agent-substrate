@@ -20,6 +20,8 @@ config:
     egress:
       # ate-setup needs a credential provider setting. The sample actor injects no credentials.
       credentialProvider: '{"enabled":false}'
+      # The roots of the gateway come from this ConfigMap, which run.sh creates before the install.
+      upstreamCABundleConfigMap: egress-roots
   ateapi:
     authz:
       # The registration Job creates atespaces, so its account must be a bootstrap owner.

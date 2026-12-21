@@ -8,7 +8,7 @@
 # them. What can be declared is declared: the manifests and values in this
 # directory hold every setting, and the script only applies them in order.
 #
-# Needs docker, kubectl, helm, jq and curl. Set KEEP_CLUSTER=1 to keep the
+# Needs docker, kubectl, helm, jq, curl and openssl. Set KEEP_CLUSTER=1 to keep the
 # cluster and the registry. Set KIND to use a kind binary that you already have.
 set -euo pipefail
 
@@ -238,6 +238,14 @@ kubectl create namespace ate-system >/dev/null
 # Test values only. The Secret lives in the cluster of this run and nowhere else.
 kubectl -n ate-system create secret generic snapshot-store-keys \
   --from-literal=access-key-id=test-access-key --from-literal=secret-access-key=test-secret-key >/dev/null
+# The roots of the egress gateway. ate-setup refuses an install while this ConfigMap is missing or holds no certificate.
+# Two test CAs: the install starts with the first, and the rotation test adds the second. Nothing here is a real CA.
+mkdir -p "$tmp/ca"
+for n in 1 2; do
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=substrate-int-test-ca-$n" \
+    -keyout "$tmp/ca/key$n.pem" -out "$tmp/ca/ca$n.pem" >/dev/null 2>&1 || fail "openssl made no test CA"
+done
+kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/ca1.pem" >/dev/null
 kubectl apply -f "$here/rustfs.yaml" >/dev/null
 kubectl -n ate-system rollout status deployment/rustfs --timeout=300s >/dev/null
 kubectl -n ate-system wait --for=condition=complete job/rustfs-bucket-init --timeout=300s >/dev/null
@@ -254,6 +262,33 @@ install_chart() {
 }
 install_chart >"$logs/helm-install.log" 2>&1 || fail "the install did not finish (see the job logs)"
 kubectl -n ate-system get pods >"$logs/pods-after-install.txt"
+
+step "Verify the native CA bundle of the egress gateway: mount, rotation and a malformed update"
+kubectl -n ate-system rollout status deployment/atenet-egress --timeout=300s >/dev/null
+[ "$(kubectl -n ate-system get deployment atenet-egress -o json | jq -r '[.spec.template.spec.volumes[] | select(.name == "egress-upstream-ca") | .configMap.name] | first')" = egress-roots ] ||
+  fail "the egress gateway does not mount the ConfigMap egress-roots"
+gateway_pod() { kubectl -n ate-system get pods -l app=atenet-egress -o jsonpath='{.items[0].metadata.name}/{.items[0].metadata.uid}/{.items[0].status.containerStatuses[*].restartCount}'; }
+gateway_roots() { kubectl -n ate-system exec deployment/atenet-egress -c envoy -- cat /run/egress-upstream-ca/ca-bundle.pem; }
+gateway_roots_are() { gateway_roots 2>/dev/null | cmp -s - "$1"; }
+pod_before="$(gateway_pod)"
+gateway_roots_are "$tmp/ca/ca1.pem" || fail "the gateway does not hold the CA bundle of the ConfigMap"
+log "gateway pod $pod_before holds the first CA bundle"
+cat "$tmp/ca/ca1.pem" "$tmp/ca/ca2.pem" >"$tmp/ca/both.pem"
+rotated_at=$SECONDS
+kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/both.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+wait_for 300 "the gateway holds the rotated CA bundle" gateway_roots_are "$tmp/ca/both.pem"
+log "rotation reached the gateway after $((SECONDS - rotated_at)) seconds"
+[ "$(gateway_pod)" = "$pod_before" ] || fail "the gateway pod changed during the rotation: $pod_before then $(gateway_pod)"
+# A malformed bundle: ate-setup checks it only at install time, so the kubelet projects it. Upstream says a running gateway keeps its roots.
+printf 'not a certificate\n' >"$tmp/ca/bad.pem"
+kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/bad.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+wait_for 300 "the gateway holds the malformed file" gateway_roots_are "$tmp/ca/bad.pem"
+sleep 10
+kubectl -n ate-system logs deployment/atenet-egress -c envoy --tail=200 >"$logs/egress-malformed-bundle.log" 2>&1 || true
+[ "$(gateway_pod)" = "$pod_before" ] || fail "the gateway pod restarted after a malformed bundle: $pod_before then $(gateway_pod)"
+log "a malformed bundle left the pod alone. The envoy log is in egress-malformed-bundle.log"
+kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/ca1.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+wait_for 300 "the gateway holds the first CA bundle again" gateway_roots_are "$tmp/ca/ca1.pem"
 
 step "Start the sample worker pool"
 install_workers() {

@@ -1,114 +1,21 @@
 suite: substrate-install egress CA
 templates:
   - templates/configmap.yaml
-  - templates/egress-ca-bundle.yaml
   - templates/job.yaml
 values:
   - ../ci/aws-values.yaml
 tests:
-  - it: renders no patch, no Bundle and no build step by default
+  - it: renders no egress build and no step for the egress gateway by default
     asserts:
-      - notExists:
-          path: data["patch-26-egress-trusted-ca"]
-        template: templates/configmap.yaml
       - notExists:
           path: data["egress-build"]
         template: templates/configmap.yaml
-      - hasDocuments:
-          count: 0
-        template: templates/egress-ca-bundle.yaml
       - lengthEqual:
           path: spec.template.spec.initContainers
           count: 3
         template: templates/job.yaml
 
-  - it: treats a value of only whitespace as no CA
-    set:
-      egress.trustedCaPem: "   "
-    asserts:
-      - notExists:
-          path: data["patch-26-egress-trusted-ca"]
-        template: templates/configmap.yaml
-      - hasDocuments:
-          count: 0
-        template: templates/egress-ca-bundle.yaml
-
-  - it: refuses a value that holds no certificate
-    set:
-      egress.trustedCaPem: "not a certificate"
-    template: templates/configmap.yaml
-    asserts:
-      - failedTemplate: {}
-
-  - it: makes a Bundle of the default roots and the CA
-    set:
-      egress.trustedCaPem: "-----BEGIN CERTIFICATE-----TESTPEM"
-    template: templates/egress-ca-bundle.yaml
-    asserts:
-      - isKind:
-          of: Bundle
-      - equal:
-          path: spec.sources[0].useDefaultCAs
-          value: true
-      - matchRegex:
-          path: spec.sources[1].inLine
-          pattern: 'TESTPEM'
-      - equal:
-          path: spec.target.configMap.key
-          value: ca-certificates.crt
-      - equal:
-          path: spec.target.namespaceSelector.matchLabels["kubernetes.io/metadata.name"]
-          value: ate-system
-      - equal:
-          path: metadata.annotations["argocd.argoproj.io/sync-wave"]
-          value: "-2"
-
-  - it: patches the egress gateway to mount the bundle over the file it reads, and guards the container
-    set:
-      egress.trustedCaPem: "-----BEGIN CERTIFICATE-----TESTPEM"
-    template: templates/configmap.yaml
-    asserts:
-      - matchRegex:
-          path: data["patch-26-egress-trusted-ca"]
-          pattern: 'name: atenet-egress[\s\S]*mountPath: /etc/ssl/certs/ca-certificates.crt[\s\S]*subPath: ca-certificates.crt'
-      - matchRegex:
-          path: data["patch-26-egress-trusted-ca"]
-          pattern: 'op: test[\s\S]*containers/0/name[\s\S]*value: envoy'
-      - notMatchRegex:
-          path: data["patch-26-egress-trusted-ca"]
-          pattern: 'hostPath|spc_t'
-      - matchRegex:
-          path: data["patch-26-egress-trusted-ca"]
-          pattern: 'egress-ca-sha256: 39a9117999f7a018c4c7df24168c3ec4e7ccc06b3c667103b197c5d91ceb732d'
-
-  - it: builds the egress manifest on its own, because the base kustomization does not hold it
-    set:
-      egress.trustedCaPem: "-----BEGIN CERTIFICATE-----TESTPEM"
-    asserts:
-      - matchRegex:
-          path: data["egress-build"]
-          pattern: 'egress-input.yaml[\s\S]*patches/26-egress-trusted-ca'
-        template: templates/configmap.yaml
-      - equal:
-          path: spec.template.spec.initContainers[1].command
-          value:
-            - kustomize
-            - edit
-            - add
-            - component
-            - ../patches/10-atelet-no-credential-provider
-            - ../patches/20-storage-profile
-        template: templates/job.yaml
-      - equal:
-          path: spec.template.spec.initContainers[3].name
-          value: patch-egress
-        template: templates/job.yaml
-      - matchRegex:
-          path: spec.template.spec.initContainers[3].command[2]
-          pattern: 'ATE_EGRESS_INJECT_FLAGS[\s\S]*kustomize build[\s\S]*ATE_EGRESS_INJECT_FLAGS'
-        template: templates/job.yaml
-
-  - it: passes the native upstream CA bundle on in the install document and renders no patch and no Bundle
+  - it: passes the native upstream CA bundle on in the install document and renders no patch
     set:
       config.atenet.egress.upstreamCABundleConfigMap: egress-roots
     asserts:
@@ -117,14 +24,11 @@ tests:
           pattern: 'atenet:\n  dataplane: envoy\n  egress:\n    upstreamCABundleConfigMap: egress-roots\n'
         template: templates/configmap.yaml
       - notExists:
-          path: data["patch-26-egress-trusted-ca"]
-        template: templates/configmap.yaml
-      - notExists:
           path: data["egress-build"]
         template: templates/configmap.yaml
-      - hasDocuments:
-          count: 0
-        template: templates/egress-ca-bundle.yaml
+      - notExists:
+          path: data["patch-26-egress-trusted-ca"]
+        template: templates/configmap.yaml
       - lengthEqual:
           path: spec.template.spec.initContainers
           count: 3
@@ -135,19 +39,13 @@ tests:
       - ../ci/onprem-values.yaml
     set:
       config.atenet.egress.upstreamCABundleConfigMap: egress-roots/bundle.pem
+    template: templates/configmap.yaml
     asserts:
       - matchRegex:
           path: data["substrate-install.yaml"]
           pattern: 'upstreamCABundleConfigMap: egress-roots/bundle.pem\n'
-        template: templates/configmap.yaml
-      - notExists:
-          path: data["patch-26-egress-trusted-ca"]
-        template: templates/configmap.yaml
-      - hasDocuments:
-          count: 0
-        template: templates/egress-ca-bundle.yaml
 
-  - it: keeps the OTLP restart hash on the gateway with the native bundle and adds no CA patch to the egress build
+  - it: keeps the OTLP restart hash on the gateway with the native bundle
     set:
       otlp.enabled: false
       config.atenet.egress.upstreamCABundleConfigMap: egress-roots
@@ -155,13 +53,6 @@ tests:
       - matchRegex:
           path: data["egress-build"]
           pattern: 'egress-input.yaml[\s\S]*patches/29-otel-restart-egress'
-        template: templates/configmap.yaml
-      - notMatchRegex:
-          path: data["egress-build"]
-          pattern: '26-egress-trusted-ca'
-        template: templates/configmap.yaml
-      - notExists:
-          path: data["patch-26-egress-trusted-ca"]
         template: templates/configmap.yaml
       - matchRegex:
           path: data["patch-29-otel-restart-egress"]
@@ -173,27 +64,103 @@ tests:
         template: templates/job.yaml
       - notMatchRegex:
           path: spec.template.spec.initContainers[4].command[2]
-          pattern: 'ca-certificates.crt" "\$dir/atenet-egress.yaml" \|\|'
+          pattern: 'ca-certificates.crt'
+        template: templates/job.yaml
+      - matchRegex:
+          path: spec.template.spec.initContainers[4].command[2]
+          pattern: 'ATE_EGRESS_INJECT_FLAGS[\s\S]*kustomize build[\s\S]*ATE_EGRESS_INJECT_FLAGS'
         template: templates/job.yaml
 
-  - it: counts a whitespace-only trustedCaPem as unset next to the native bundle
+  - it: builds only the OTLP hash into the egress manifest and lists no CA patch
     set:
-      egress.trustedCaPem: "   "
-      config.atenet.egress.upstreamCABundleConfigMap: egress-roots
+      otlp.enabled: false
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["egress-build"]
+          pattern: 'components:\n  - \.\./patches/29-otel-restart-egress'
+      - notMatchRegex:
+          path: data["egress-build"]
+          pattern: '26-egress'
+
+  - it: accepts an explicitly empty native key and passes it on
+    set:
+      config.atenet.egress.upstreamCABundleConfigMap: ""
     template: templates/configmap.yaml
     asserts:
       - matchRegex:
           path: data["substrate-install.yaml"]
-          pattern: 'upstreamCABundleConfigMap: egress-roots'
+          pattern: 'upstreamCABundleConfigMap: ""'
 
-  - it: refuses both the native bundle and trustedCaPem
+  - it: refuses the removed egress.trustedCaPem with a message that names the native setting
     set:
       egress.trustedCaPem: "-----BEGIN CERTIFICATE-----TESTPEM"
-      config.atenet.egress.upstreamCABundleConfigMap: egress-roots
     template: templates/job.yaml
     asserts:
       - failedTemplate:
-          errorPattern: "Set one of them"
+          errorPattern: "egress.trustedCaPem was removed[\\s\\S]*config.atenet.egress.upstreamCABundleConfigMap"
+
+  - it: refuses an empty egress.trustedCaPem too, because the value is gone
+    set:
+      egress.trustedCaPem: ""
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "egress.trustedCaPem was removed"
+
+  - it: refuses any other key under egress
+    set:
+      egress.other: x
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "egress.trustedCaPem was removed"
+
+  - it: refuses the native bundle in the config and in the environment together
+    set:
+      config.atenet.egress.upstreamCABundleConfigMap: egress-roots
+      env:
+        - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+          value: egress-roots
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "config.atenet.egress.upstreamCABundleConfigMap and the environment variable"
+
+  - it: refuses the environment variable next to an explicitly empty key, because the file wins
+    set:
+      config.atenet.egress.upstreamCABundleConfigMap: ""
+      env:
+        - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+          value: egress-roots
+    template: templates/job.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "a key in the install file wins"
+
+  - it: accepts the environment variable alone
+    set:
+      env:
+        - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+          value: egress-roots
+    template: templates/job.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+            value: egress-roots
+
+  - it: ignores other environment variables
+    set:
+      config.atenet.egress.upstreamCABundleConfigMap: egress-roots
+      env:
+        - name: SOMETHING_ELSE
+          value: x
+    template: templates/job.yaml
+    asserts:
+      - isKind:
+          of: Job
 
   - it: refuses a ConfigMap name that Kubernetes does not accept
     set:
@@ -208,49 +175,3 @@ tests:
     template: templates/configmap.yaml
     asserts:
       - failedTemplate: {}
-
-  - it: refuses the environment variable of ate-setup for the native bundle together with trustedCaPem
-    set:
-      egress.trustedCaPem: "-----BEGIN CERTIFICATE-----TESTPEM"
-      env:
-        - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
-          value: egress-roots
-    template: templates/job.yaml
-    asserts:
-      - failedTemplate:
-          errorPattern: "both set the roots of the egress gateway"
-
-  - it: refuses the native bundle in the config and in the environment together
-    set:
-      config.atenet.egress.upstreamCABundleConfigMap: egress-roots
-      env:
-        - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
-          value: egress-roots
-    template: templates/job.yaml
-    asserts:
-      - failedTemplate:
-          errorPattern: "config.atenet.egress.upstreamCABundleConfigMap and the environment variable"
-
-  - it: accepts the environment variable alone and renders no patch and no Bundle
-    set:
-      env:
-        - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
-          value: egress-roots
-    asserts:
-      - notExists:
-          path: data["patch-26-egress-trusted-ca"]
-        template: templates/configmap.yaml
-      - hasDocuments:
-          count: 0
-        template: templates/egress-ca-bundle.yaml
-
-  - it: ignores other environment variables when it checks the roots of the gateway
-    set:
-      egress.trustedCaPem: "-----BEGIN CERTIFICATE-----TESTPEM"
-      env:
-        - name: SOMETHING_ELSE
-          value: x
-    template: templates/configmap.yaml
-    asserts:
-      - exists:
-          path: data["patch-26-egress-trusted-ca"]

@@ -24,6 +24,7 @@ jobs:
           fetch-depth: 0
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: make test-commit BASE_REF=${{ github.event.pull_request.base.sha || github.event.before }}
+      - run: make -C tests/image-provenance test
 
   # Builds the install image and runs the patch steps on it. Nothing is pushed.
   image:
@@ -69,5 +70,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - run: make publish IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-install:main-${GITHUB_SHA::7} | tee -a "$GITHUB_STEP_SUMMARY"
-      - run: make publish-registration REGISTRATION_IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-registration:main-${GITHUB_SHA::7} | tee -a "$GITHUB_STEP_SUMMARY"
+      # BUILDX_GIT_LABELS puts the commit on the image. CHECK_DIRTY marks a changed checkout.
+      - run: make publish IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-install:main-${GITHUB_SHA::7}
+        env:
+          BUILDX_GIT_LABELS: "1"
+          BUILDX_GIT_CHECK_DIRTY: "1"
+      - run: make publish-registration REGISTRATION_IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-registration:main-${GITHUB_SHA::7}
+        env:
+          BUILDX_GIT_LABELS: "1"
+          BUILDX_GIT_CHECK_DIRTY: "1"
+      # The summary names an image only after both images pass.
+      - run: |
+          install=$(make -s -C tests/image-provenance verify METADATA=/tmp/publish-metadata.json IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-install COMMIT="$GITHUB_SHA" SOURCE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          registration=$(make -s -C tests/image-provenance verify METADATA=/tmp/publish-registration-metadata.json IMAGE=ghcr.io/bbaliyan/kube-agent-substrate/substrate-registration COMMIT="$GITHUB_SHA" SOURCE="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          printf 'Verified images of commit %s:\n\n- `%s`\n- `%s`\n' "$GITHUB_SHA" "$install" "$registration" >> "$GITHUB_STEP_SUMMARY"

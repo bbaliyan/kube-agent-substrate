@@ -1,0 +1,1 @@
+{"policy_grants":{"policy-probe":["policy-probe-ns"]},"policy_error":"parsing namespace policy file: field allowedNamespace not found"}

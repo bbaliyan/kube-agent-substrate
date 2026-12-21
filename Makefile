@@ -19,9 +19,9 @@ REGISTRATION_IMAGE ?= substrate-registration:local
 PLATFORM ?=
 export REQUIRE_SIGNOFF := 0
 
-.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-gateway-pod verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
+.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-upstream-provider-reload test-integration-policy-reload verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
 
-test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-gateway-pod test-examples commit-messages
+test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-examples commit-messages
 
 test-fast: secrets
 
@@ -118,26 +118,72 @@ test-install-hash:
 	done; \
 	echo "install hash is stable, $$changes changes of inputs give another name and $$refused invalid inputs fail with their error"
 
-# The filter that the integration test uses to pick its egress gateway pod. Each file ok-* in
-# tests/integration/gateway-pod must give one pod, with the name that the file holds. Each file fail-* must make the
+# The filter that the integration test uses to pick one pod of the egress gateway or the credential provider. Each file ok-* in
+# tests/integration/ready-pod must give one pod, with the name that the file holds. Each file fail-* must make the
 # filter fail with its message. An empty set of files fails.
-test-gateway-pod:
+test-ready-pod:
 	set -e; \
 	ok=0; refused=0; \
-	for file in tests/integration/gateway-pod/ok-*.json; do \
+	for file in tests/integration/ready-pod/ok-*.json; do \
 	  test -f "$$file" || { echo "no fixture: $$file"; exit 1; }; \
-	  out=$$(jq -ce -f tests/integration/gateway-pod.jq "$$file") || { echo "the filter refuses $$file"; exit 1; }; \
+	  out=$$(jq -ce -f tests/integration/ready-pod.jq "$$file") || { echo "the filter refuses $$file"; exit 1; }; \
 	  want=$$(jq -r '.items | map(select(.metadata.deletionTimestamp == null)) | .[0].metadata.name' "$$file"); \
 	  test "$$(echo "$$out" | jq -r .name)" = "$$want" || { echo "the filter picks another pod than $$want for $$file: $$out"; exit 1; }; \
 	  ok=$$((ok + 1)); \
 	done; \
-	for file in tests/integration/gateway-pod/fail-*.json; do \
+	for file in tests/integration/ready-pod/fail-*.json; do \
 	  test -f "$$file" || { echo "no fixture: $$file"; exit 1; }; \
-	  if out=$$(jq -ce -f tests/integration/gateway-pod.jq "$$file" 2>&1); then echo "the filter accepts $$file: $$out"; exit 1; fi; \
-	  echo "$$out" | grep -Eq 'expected one gateway pod|is not running and ready' || { echo "$$file fails with another error: $$out"; exit 1; }; \
+	  if out=$$(jq -ce -f tests/integration/ready-pod.jq "$$file" 2>&1); then echo "the filter accepts $$file: $$out"; exit 1; fi; \
+	  echo "$$out" | grep -Eq 'expected one pod|is not running and ready' || { echo "$$file fails with another error: $$out"; exit 1; }; \
 	  refused=$$((refused + 1)); \
 	done; \
-	echo "gateway pod filter: $$ok pods picked and $$refused cases refused"
+	echo "ready pod filter: $$ok pods picked and $$refused cases refused"
+
+# The filter of the policy reload test reads the /statusz page of the credential provider. Each file in
+# tests/integration/policy-status is a page, and its .want file is what the filter must give for it.
+test-policy-status:
+	set -e; \
+	n=0; \
+	for file in tests/integration/policy-status/*.json; do \
+	  test -f "$$file" || { echo "no fixture: $$file"; exit 1; }; \
+	  got=$$(jq -c --arg atespace policy-probe --arg namespace policy-probe-ns -f tests/integration/policy-status.jq "$$file"); \
+	  test "$$got" = "$$(cat "$${file%.json}.want")" || { echo "$$file: the filter gives $$got"; exit 1; }; \
+	  n=$$((n + 1)); \
+	done; \
+	echo "policy status filter: $$n pages read as expected"
+
+# The opt-in provider values must turn the provider on, and the ordinary values must keep it off, so that the
+# snapshot test is the same with and without the overlay file.
+test-integration-overlay:
+	set -e; \
+	digest=sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd; \
+	doc() { helm template x charts/substrate-install -f tests/integration/install-values.yaml --set image.digest=$$digest "$$@" -s templates/configmap.yaml | grep 'credentialProvider:'; }; \
+	doc | grep -q '"enabled":false' || { echo 'the ordinary values no longer turn the provider off'; exit 1; }; \
+	! doc | grep -q 'k8s.io' || { echo 'the ordinary values turn the provider on'; exit 1; }; \
+	doc -f tests/integration/credential-provider-values.yaml | grep -q '"name":"k8s.io"' || { echo 'the opt-in values do not turn the provider on'; exit 1; }; \
+	! doc -f tests/integration/credential-provider-values.yaml | grep -q '"enabled":false' || { echo 'the opt-in values keep the disabled setting'; exit 1; }; \
+	echo 'integration values: the provider is off by default and on with the overlay'
+
+# Runs the policy reload tests of the provider in the source of the pinned release, with the pinned Go image.
+# Needs Docker and the network. They exercise the grant, the refusal, a malformed file and a missing file on a
+# policy file that is swapped the way the kubelet swaps a ConfigMap volume. Nothing is built into an image.
+test-upstream-provider-reload:
+	set -e; \
+	tag=$$(sed -n 's/^ARG SUBSTRATE_TAG=//p' images/substrate-install/Dockerfile | head -1); \
+	commit=$$(sed -n 's/^ARG SUBSTRATE_COMMIT=//p' images/substrate-install/Dockerfile | head -1); \
+	go_image=$$(sed -n 's/^ARG GO_IMAGE=//p' tests/integration/counter/Dockerfile); \
+	docker run --rm --memory 3g --entrypoint sh "$$go_image" -euc "\
+	  git clone --quiet --depth 1 --branch $$tag https://github.com/agent-substrate/substrate /src 2>/dev/null; \
+	  test \"\$$(git -C /src rev-parse HEAD)\" = $$commit; \
+	  cd /src; \
+	  go test -count=1 ./cmd/credential-provider/kubernetes-secrets -run 'TestLoadNamespaceAuthorizerReloads|TestNamespaceAuthorizerPoliciesAreOred' -v > /tmp/out.txt 2>&1 || { cat /tmp/out.txt; exit 1; }; \
+	  grep -E '^(--- |ok|PASS)' /tmp/out.txt; \
+	  for name in TestLoadNamespaceAuthorizerReloads TestNamespaceAuthorizerPoliciesAreOred; do grep -q -- \"--- PASS: \$$name\" /tmp/out.txt || { echo \"\$$name did not pass or did not run\"; exit 1; }; done"
+
+# The opt-in kind run: installs with the credential provider and verifies the reload of its policy file on one
+# provider pod. It stops after that and skips the snapshot lifecycle. The run uses its own kind cluster and registry.
+test-integration-policy-reload:
+	POLICY_RELOAD=1 bash tests/integration/run.sh
 
 # Reads the upstream state for the pins. Needs the network, gh and docker with buildx. It is not part of
 # test-commit. It checks that the tag points at the pinned commit, that both kubectl-ate files have the pinned

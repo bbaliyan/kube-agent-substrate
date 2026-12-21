@@ -558,6 +558,8 @@ If the install Job fails:
 | `make test-image` | a host with Docker, `helm` and `awk` | Builds the install image and applies the patches to the real release manifests: the credential provider patch, the storage profile of each `ci` values file, the atelet SELinux patch, the Postgres sizing, the `patch-egress` step and the `patch-credential-provider` step |
 | `make test-image-registration` | a host with Docker | Builds the registration image, runs its tools and verifies the release and commit of `kubectl-ate` |
 | `make test-integration` | a host with Docker, `kubectl`, `helm`, `jq`, `curl` and `openssl` | The full lifecycle on kind |
+| `make test-integration-policy-reload` | the same as `make test-integration` | Opt in. Installs on kind with the credential provider, and verifies the reload of its policy file. It skips the snapshot steps. Never part of `make test-commit` or of the CI jobs |
+| `make test-upstream-provider-reload` | a host with Docker and the network | Runs the reload tests of the credential provider from the source of the pinned release, in the pinned Go image. They check the grant, the refusal, a malformed file and a missing file |
 
 CI runs all four. The render checks do not prove that an install works.
 
@@ -572,11 +574,23 @@ CI runs all four. The render checks do not prove that an install works.
 
 The test does not mount a bundle and does not run the patch of `ate-setup`. `make test-integration` covers the mount.
 
-`make test-gateway-pod` tests the filter that the integration test uses to pick one gateway pod. It needs only `jq`.
+`make test-ready-pod` tests the filter that the integration test uses to pick one pod of the gateway or the credential provider. `make test-policy-status` tests the filter that reads the status page of the provider. `make test-integration-overlay` verifies that the opt-in values turn the provider on and the ordinary values keep it off. These three need only `jq` and `helm`, and run in `make test-commit`.
 
 ### Integration test
 
 `make test-integration` builds the images, starts a local registry and a one-node kind cluster, and runs the charts. Set `KEEP_CLUSTER=1` to keep the cluster after the run. The files are in `tests/integration/`. It needs `docker`, `kubectl`, `helm`, `jq`, `curl` and `openssl`, and it stops at the start if one is missing.
+
+`make test-integration-policy-reload` is the opt-in mode. It uses the same kind cluster, registry and private kubeconfig, and adds the values of `tests/integration/credential-provider-values.yaml`, which turn the bundled credential provider on. After the install it selects one provider pod and reads its `/statusz` page through a port-forward on a random local port. It then:
+
+1. Verifies that the policy starts empty.
+2. Grants `policy-probe-ns` to the atespace `policy-probe` in the policy ConfigMap, and waits until the page shows the grant.
+3. Writes a malformed policy, and waits until the page shows the error and still shows the grant.
+4. Writes an empty policy, and waits until the grant is gone and the error is clear.
+5. After each change, verifies that the pod has the same uid and restart count.
+
+It logs the seconds until each change shows. The names are synthetic. The run creates no Secret and no credential, sends no request and calls no external endpoint. It stops after the policy steps. The default run does not change: the provider stays off, and the snapshot steps run as before.
+
+What this mode does not verify: a refused or allowed credential request through the gateway. The provider accepts only the identity of the gateway, and the sample actor makes no request through it. The Go tests of the release cover the grant, the refusal, the malformed file and the missing file, and `make test-upstream-provider-reload` runs them. The time that the run reports includes the polling of the status page, which makes the provider reread the file.
 
 It verifies:
 

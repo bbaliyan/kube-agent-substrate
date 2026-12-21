@@ -8,7 +8,8 @@
 # them. What can be declared is declared: the manifests and values in this
 # directory hold every setting, and the script only applies them in order.
 #
-# Needs docker, kubectl, helm, jq, curl and openssl. Set KEEP_CLUSTER=1 to keep the
+# Needs docker, kubectl, helm, jq, curl and openssl. POLICY_RELOAD=1 (make test-integration-policy-reload)
+# installs the credential provider, verifies the reload of its policy and stops before the snapshot steps. Set KEEP_CLUSTER=1 to keep the
 # cluster and the registry. Set KIND to use a kind binary that you already have.
 set -euo pipefail
 
@@ -47,6 +48,7 @@ fail() {
 cleanup() {
   local code=$?
   [ -z "$proxy_pid" ] || kill "$proxy_pid" 2>/dev/null || true
+  [ -z "$forward_pid" ] || kill "$forward_pid" 2>/dev/null || true
   if [ "$code" -ne 0 ]; then
     diagnose || true
   fi
@@ -59,6 +61,7 @@ cleanup() {
   fi
 }
 proxy_pid=
+forward_pid=
 trap cleanup EXIT
 
 # Writes the state of the cluster to the log directory and prints the end of the
@@ -254,14 +257,27 @@ kubectl -n ate-system wait --for=condition=complete job/rustfs-bucket-init --tim
 
 step "Install the control plane with the substrate-install chart"
 kubectl create namespace "$release_ns" >/dev/null
+policy_values=()
+[ "${POLICY_RELOAD:-0}" != 1 ] || policy_values=(-f "$here/credential-provider-values.yaml")
 install_chart() {
   helm upgrade --install substrate-install charts/substrate-install -n "$release_ns" \
-    -f "$here/install-values.yaml" \
+    -f "$here/install-values.yaml" ${policy_values[@]+"${policy_values[@]}"} \
     --set "image.repository=$cluster_base/substrate-install" --set "image.digest=$install_digest" \
     --wait --wait-for-jobs --timeout 20m "$@"
 }
 install_chart >"$logs/helm-install.log" 2>&1 || fail "the install did not finish (see the job logs)"
 kubectl -n ate-system get pods >"$logs/pods-after-install.txt"
+
+# One ready pod of ate-system by label, as JSON with its name, uid and restart count. It fails if there is not exactly one.
+select_pod() {
+  kubectl -n ate-system get pods -l "$1" -o json | jq -ce -f "$here/ready-pod.jq"
+}
+# True while the pod has the uid and the restart count that select_pod gave, and is not being deleted.
+pod_unchanged() {
+  local now
+  now="$(kubectl -n ate-system get pod "$1" -o json | jq -c '{uid: .metadata.uid, deleting: (.metadata.deletionTimestamp != null), restarts: ([.status.containerStatuses[]?.restartCount] | add // 0)}')" || return 1
+  [ "$now" = "{\"uid\":\"$2\",\"deleting\":false,\"restarts\":$3}" ]
+}
 
 step "Verify the native CA bundle of the egress gateway: mount, rotation and a malformed update"
 # This step checks what the kubelet projects into one gateway pod, and that the pod stays. It does not check what Envoy
@@ -270,18 +286,11 @@ kubectl -n ate-system rollout status deployment/atenet-egress --timeout=300s >/d
 [ "$(kubectl -n ate-system get deployment atenet-egress -o json | jq -r '[.spec.template.spec.volumes[] | select(.name == "egress-upstream-ca") | .configMap.name] | first')" = egress-roots ] ||
   fail "the egress gateway does not mount the ConfigMap egress-roots"
 # One pod for the whole step. The filter fails if a rollout leaves more than one pod, or if the pod is not ready.
-select_gateway() {
-  kubectl -n ate-system get pods -l app=atenet-egress -o json | jq -ce -f "$here/gateway-pod.jq"
-}
-gateway_json="$(select_gateway)" || fail "no single ready gateway pod: $(kubectl -n ate-system get pods -l app=atenet-egress --no-headers 2>&1 | tr '\n' ';')"
+gateway_json="$(select_pod app=atenet-egress)" || fail "no single ready gateway pod: $(kubectl -n ate-system get pods -l app=atenet-egress --no-headers 2>&1 | tr '\n' ';')"
 gateway="$(jq -r .name <<<"$gateway_json")"
 gateway_uid="$(jq -r .uid <<<"$gateway_json")"
 gateway_restarts="$(jq -r .restarts <<<"$gateway_json")"
-gateway_unchanged() {
-  local now
-  now="$(kubectl -n ate-system get pod "$gateway" -o json | jq -c '{uid: .metadata.uid, deleting: (.metadata.deletionTimestamp != null), restarts: ([.status.containerStatuses[]?.restartCount] | add // 0)}')" || return 1
-  [ "$now" = "{\"uid\":\"$gateway_uid\",\"deleting\":false,\"restarts\":$gateway_restarts}" ]
-}
+gateway_unchanged() { pod_unchanged "$gateway" "$gateway_uid" "$gateway_restarts"; }
 gateway_roots() { kubectl -n ate-system exec "pod/$gateway" -c envoy -- cat /run/egress-upstream-ca/ca-bundle.pem; }
 gateway_roots_are() { gateway_roots 2>/dev/null | cmp -s - "$1"; }
 gateway_roots_are "$tmp/ca/ca1.pem" || fail "the file in $gateway is not the CA bundle of the ConfigMap"
@@ -303,6 +312,62 @@ gateway_unchanged || fail "the gateway pod $gateway restarted or was replaced af
 log "a malformed bundle reached the file of $gateway and left the pod alone. Envoy's reaction is in egress-malformed-bundle.log, not asserted"
 kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/ca1.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 wait_for 300 "the file in $gateway holds the first CA bundle again" gateway_roots_are "$tmp/ca/ca1.pem"
+
+if [ "${POLICY_RELOAD:-0}" = 1 ]; then
+  step "Verify the credential provider policy reload: grant, malformed file and revoke on one pod"
+  # Synthetic names only. The test creates no Secret and sends no request, so no credential exists to log.
+  # What it reads is the /statusz page of the provider, which holds the policy in force. The provider rereads the file
+  # when it is asked, and the page asks, so the time below is the time the kubelet takes to project the ConfigMap.
+  # What it does not do: send a Resolve call through the gateway. The provider accepts only the identity of the gateway,
+  # and the sample actor makes no request through it, so the refusal of a request is covered by the Go tests of the
+  # release (make test-upstream-provider-reload) and not by this run.
+  kubectl -n ate-system rollout status deployment/k8s-credential-provider --timeout=300s >/dev/null
+  provider_json="$(select_pod app=k8s-credential-provider)" || fail "no single ready provider pod: $(kubectl -n ate-system get pods -l app=k8s-credential-provider --no-headers 2>&1 | tr '\n' ';')"
+  provider="$(jq -r .name <<<"$provider_json")"
+  provider_uid="$(jq -r .uid <<<"$provider_json")"
+  provider_restarts="$(jq -r .restarts <<<"$provider_json")"
+  provider_unchanged() { pod_unchanged "$provider" "$provider_uid" "$provider_restarts"; }
+  # A random local port on the loopback of the host. The provider listens on the loopback of its pod only.
+  kubectl -n ate-system port-forward "pod/$provider" :4040 >"$logs/provider-port-forward.log" 2>&1 &
+  forward_pid=$!
+  wait_for 60 "the port-forward to $provider" grep -q '^Forwarding from 127.0.0.1:' "$logs/provider-port-forward.log"
+  provider_port="$(sed -n 's/^Forwarding from 127.0.0.1:\([0-9]*\) .*/\1/p' "$logs/provider-port-forward.log" | head -1)"
+  policy_state() {
+    curl -sf --max-time 5 "http://127.0.0.1:$provider_port/statusz?format=json" |
+      jq -c --arg atespace policy-probe --arg namespace policy-probe-ns -f "$here/policy-status.jq"
+  }
+  policy_is() { [ "$(policy_state 2>/dev/null)" = "{\"granted\":$1,\"error\":$2}" ]; }
+  set_policy() {
+    kubectl -n ate-system patch configmap k8s-credential-provider-namespace-policy --type merge \
+      -p "$(jq -nc --arg policy "$1" '{data: {"namespace-policy.yaml": $policy}}')" >/dev/null
+  }
+  policy_is false false || fail "the provider starts with another policy than the empty one: $(policy_state)"
+  log "provider pod $provider ($provider_uid) starts with no grant for policy-probe"
+
+  changed_at=$SECONDS
+  set_policy $'policies:\n- atespace: policy-probe\n  allowedNamespaces: [policy-probe-ns]\n'
+  wait_for 300 "the provider grants policy-probe/policy-probe-ns" policy_is true false
+  log "grant: in force after $((SECONDS - changed_at)) seconds"
+  provider_unchanged || fail "the provider pod $provider changed during the grant"
+
+  changed_at=$SECONDS
+  set_policy $'policies:\n- atespace: policy-probe\n  allowedNamespace: [policy-probe-ns]\n'
+  wait_for 300 "the provider reports the malformed policy" policy_is true true
+  log "malformed file: reported after $((SECONDS - changed_at)) seconds, and the previous grant stays in force"
+  provider_unchanged || fail "the provider pod $provider changed after a malformed policy"
+
+  changed_at=$SECONDS
+  set_policy $'policies: []\n'
+  wait_for 300 "the provider revokes the grant and clears the error" policy_is false false
+  log "revoke: in force after $((SECONDS - changed_at)) seconds"
+  provider_unchanged || fail "the provider pod $provider changed during the revoke"
+  kubectl -n ate-system logs "pod/$provider" --tail=200 >"$logs/provider.log" 2>&1 || true
+
+  step "Done"
+  log "Passed in $((SECONDS - started)) seconds. The snapshot steps are skipped in this mode."
+  printf '%s\n' "${timings[@]}" >"$logs/timings.txt"
+  exit 0
+fi
 
 step "Start the sample worker pool"
 install_workers() {

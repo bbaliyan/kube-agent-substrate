@@ -73,6 +73,8 @@ good; config 2 amd64 "$commit" "$source_url"; refuses 'config of another platfor
 good; edit_index 'del(.manifests[1])'; refuses 'missing platform' 'expected the platforms'
 good; edit_index '.manifests += [.manifests[0]]'; refuses 'duplicate platform' 'expected the platforms'
 good; edit_index '.manifests += [{digest:.manifests[0].digest, platform:{os:"linux", architecture:"s390x"}}]'; refuses 'extra platform' 'expected the platforms'
+good; edit_index 'del(.manifests[2].annotations)'; refuses 'unknown platform without attestation' 'expected the platforms'
+good; edit_index '.manifests[2].platform.architecture="amd64"'; refuses 'unknown OS with real architecture' 'expected the platforms'
 good; edit_index '{config:{}, layers:[]}'; refuses 'single manifest' 'expected the platforms'
 good; rm "$REGISTRY/$(hex 0).raw"; refuses 'image not in the registry' 'cannot read the index'
 good; rm "$REGISTRY/$(hex 2).image"; refuses 'platform config not readable' 'arm64: cannot read'

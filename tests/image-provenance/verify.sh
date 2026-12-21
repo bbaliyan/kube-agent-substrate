@@ -19,7 +19,10 @@ digest=$(jq -er '."containerimage.digest"' "$metadata" 2>/dev/null) && [[ $diges
 
 index=$(docker buildx imagetools inspect "$image@$digest" --raw) || fail "cannot read the index of $image@$digest"
 # Attestation manifests have the platform unknown/unknown.
-platforms=$(jq -r '.manifests[] | select(.platform.os != "unknown") | "\(.platform.os)/\(.platform.architecture) \(.digest)"' <<<"$index" 2>/dev/null | sort) || platforms=
+platforms=$(jq -r '.manifests[] | select((
+  .platform.os == "unknown" and .platform.architecture == "unknown" and
+  .annotations["vnd.docker.reference.type"] == "attestation-manifest"
+) | not) | "\(.platform.os)/\(.platform.architecture) \(.digest)"' <<<"$index" 2>/dev/null | sort) || platforms=
 names=$(cut -d' ' -f1 <<<"$platforms" | paste -sd' ' -)
 [[ $names == 'linux/amd64 linux/arm64' ]] || fail "$image: expected the platforms linux/amd64 linux/arm64, found '$names'"
 

@@ -380,7 +380,7 @@ Then install the chart with the same values file as the actor release, and set `
 | `substrate.namespace` | `ate-system` | The namespace of `ate-api-server` |
 | `image.digest` | all zeros | Digest of the registration image. The all-zero digest never pulls. |
 | `accessBindings` | `[]` | Roles to grant. Each entry has `atespace`, `role` (`viewer` or `editor`) and `members`. The Job adds the members to the access policy of the atespace. It removes nobody, so a revoke is a manual `kubectl ate update access-policy`. A member has the prefix `user:`. |
-| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. The hook deletes them even if actors of another client still use them. Then the atespace is not empty, and it stays. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role, so the chart binds the Job as owner of the atespaces of its actors. `accessBindings` still rejects `owner`. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
+| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. After each actor delete, the hook lists the actors again and keeps each template that an actor still uses, such as an actor of another client or of another agent whose name shares the first 52 characters. Then the atespace is not empty, and it stays. If the list fails, the hook fails and deletes no template. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role, so the chart binds the Job as owner of the atespaces of its actors. `accessBindings` still rejects `owner`. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
 | `waitSeconds` | `900` | How long the Job waits for `ate-api-server` and for the actor ConfigMaps |
 | `backoffLimit`, `activeDeadlineSeconds` | `2`, `1800` | Retries and time limit of the Job |
 | `ttlSecondsAfterFinished` | `86400` | Time before a finished Job is deleted |
@@ -398,16 +398,19 @@ Then install the chart with the same values file as the actor release, and set `
 7. If an actor has `warm: true` and is suspended, it resumes the actor.
 8. If an actor was busy or held, the Job fails and names the actor and the reason.
 
-A sync never deletes an actor. Only `unregister` deletes actors, and only those of its own plan. A held or busy actor keeps its state, its template and its egress policy. Each step reads the live state first, so a retry is safe. The Job is bounded by `waitSeconds`, `backoffLimit` and `activeDeadlineSeconds`.
+A sync never deletes an actor. Only `unregister` deletes actors, and only those of its own plan. A held or busy actor keeps its state, its template and its egress policy, and the Job leaves its templates alone. The Job reads an actor again after each refusal and each change of state, so a state that moves during the run is never judged by an old read. Each step reads the live state first, so a retry is safe. The Job goes on with the other actors and the bindings when it holds an actor, and fails at the end with the reason for each. A wait that times out holds the actor. After the first timeout, later waits check once, so the Job does not run past `activeDeadlineSeconds`. A read of the egress policy that fails, other than NotFound, fails the Job.
 
 | State of the actor | What the Job does | If it cannot |
 |---|---|---|
 | Missing | Creates it. | Fails with the server error. |
-| Suspended, older template | Moves it in place. It keeps its identity and volumes, and its memory restarts from the new template. | If the server refuses the move, the Job holds the actor. The log gives the command that discards the state: `kubectl ate delete actor <name> -a <atespace>`. Run it by hand, then sync again. |
-| Crashed | Reverts it to its last snapshot. If its template is older, it then moves the actor as above. | If the server refuses the revert, the Job holds the actor and gives the same command. |
-| Deleting | Waits until the delete is done, then creates the actor. The Job sends no delete. | If the delete is not done after `waitSeconds`, the Job fails. |
+| No state, or `ACTOR_STATE_UNSPECIFIED` | Holds the actor before it looks at the template. It makes no egress update and no cleanup. | Run `kubectl ate get actor <name> -a <atespace> -o json`, then sync again. |
+| Suspended, older template | Moves it in place. It keeps its identity and volumes, and its memory restarts from the new template. | If the server refuses the move, the Job reads the actor again. If it runs now, it is busy. If it is still suspended, the Job holds it with its state and template. Read the server message in the log. Keep the old template in the values until the owner of the actor decides. |
+| Crashed | Reverts it to its last snapshot, then reads it again. If its template is older, it then moves the actor as above. | If the server refuses the revert, the Job reads the actor again. If another client has reverted it, the Job goes on. If it is still crashed, the Job holds it. Read the server message in the log. |
+| Reverting | Waits until the revert is done, then reads the actor again. The Job sends no second revert. | If the revert is not done after `waitSeconds`, the Job holds the actor. A later sync resumes. |
+| Deleting | Waits until the delete is done, then creates the actor. The Job sends no delete. | If the delete is not done after `waitSeconds`, the Job holds the actor. If an operator or an interrupted `unregister` started the delete, run the same delete again by hand, then sync. |
 | Running or any other state, older template | Leaves it. This is a busy actor. | Suspend it, or wait until it suspends, and sync again. |
-| No state, or `ACTOR_STATE_UNSPECIFIED`, older template | Holds the actor. | Run `kubectl ate get actor <name> -a <atespace>`, then sync again. |
+
+The Job deletes an older template only when no actor of the same atespace uses it. The check lists the actors of the atespace of the entry. It does not list other atespaces, because the Job holds roles in the atespaces of its own entries and the chart does not widen them for this check. An actor of another atespace that uses a template of this atespace is not seen.
 
 For a template-only entry, the Job does these steps instead of steps 3 to 7:
 

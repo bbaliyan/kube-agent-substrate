@@ -9,7 +9,7 @@ elif (.policy_grants | type) != "object" then
   refuse("policy_grants is " + (.policy_grants | type) + ", expected an object (null means the authorization is disabled)")
 elif (.policy_grants | all(.[]; type == "array" and all(.[]; type == "string"))) | not then
   refuse("every grant must be a list of namespace names")
-elif ((.policy_error // "") | type) != "string" then refuse("policy_error must be a string")
+elif has("policy_error") and (.policy_error | type) != "string" then refuse("policy_error must be a string when present, got " + (.policy_error | type))
 else {
   granted: ((.policy_grants[$atespace] // []) | index($namespace) != null),
   error: ((.policy_error // "") != "")

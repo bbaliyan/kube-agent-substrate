@@ -13,10 +13,17 @@
 # Set KEEP_CLUSTER=1 to keep the cluster and the registry. Set KIND to use a kind binary that you already have.
 #
 # Isolation: the run creates a kind cluster and a registry container, and deletes only those. It never deletes a
-# cluster or a container that exists before it starts. If the cluster name or the registry name is in use, it stops
-# at once and touches nothing. The default names differ between the ordinary run and the policy run, so one does not
-# collide with the other. Set KIND_CLUSTER_NAME to use another name. tests/integration/isolation-test.sh verifies
-# this with mocked tools.
+# cluster or a container that exists before it starts. If the cluster name or the registry name is in use, or if
+# docker cannot list the containers, it stops at once and touches nothing. The default names differ between the
+# ordinary run and the policy run, so one does not collide with the other. Set KIND_CLUSTER_NAME to use another name.
+#
+# Ownership: the registry is ours from the moment docker create gives its id, and it is removed by that id. The
+# cluster is ours only after kind create succeeds and exactly one node container carries the label of the cluster.
+# That container id is recorded. If kind create fails, the run does not delete or diagnose anything by the cluster
+# name, because a late collision cannot be told from a partial create. Kind removes what it created on a failure, and
+# a node container that remains must be verified and removed by hand. At the end the run deletes the cluster only if
+# the label still names the recorded container and no other. Any doubt skips the deletion and says so.
+# tests/integration/isolation-test.sh verifies all of this with mocked tools.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -30,6 +37,7 @@ cluster="${KIND_CLUSTER_NAME:-$default_cluster}"
 registry_name="$cluster-registry"
 # What this run created. The cleanup deletes these and nothing else.
 cluster_created=0
+node_id=
 registry_id=
 tmp="$(mktemp -d)"
 logs="${LOG_DIR:-$tmp/logs}"
@@ -64,7 +72,7 @@ cleanup() {
     diagnose || true
   fi
   if [ "${KEEP_CLUSTER:-0}" != 1 ]; then
-    [ "$cluster_created" != 1 ] || "$kind_bin" delete cluster --name "$cluster" >/dev/null 2>&1 || true
+    delete_cluster_if_ours
     [ -z "$registry_id" ] || docker rm -f "$registry_id" >/dev/null 2>&1 || true
     rm -rf "$tmp"
   else
@@ -77,6 +85,20 @@ cleanup() {
 proxy_pid=
 forward_pid=
 trap cleanup EXIT
+
+# The ids of the node containers that carry the label of the cluster. A failed docker call fails the function.
+cluster_node_ids() { docker ps -a -q --filter "label=io.x-k8s.kind.cluster=$cluster"; }
+
+# kind deletes by name, so check before the call that the name still means the node of this run.
+delete_cluster_if_ours() {
+  local current
+  [ "$cluster_created" = 1 ] || return 0
+  if current="$(cluster_node_ids)" && [ "$current" = "$node_id" ]; then
+    "$kind_bin" delete cluster --name "$cluster" >/dev/null 2>&1 || log "kind could not delete the cluster $cluster. Verify that it is gone."
+  else
+    log "Did not delete the cluster $cluster. The node containers with its label are not the one that this run created ($node_id), or docker could not list them. Verify them and delete the cluster yourself."
+  fi
+}
 
 # Writes the state of the cluster to the log directory and prints the end of the
 # logs that most often explain a failure.
@@ -157,9 +179,12 @@ done
 
 # Refuse to start when a name is in use. Nothing is deleted here: an existing cluster or registry is not ours.
 [[ "$cluster" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || fail "KIND_CLUSTER_NAME '$cluster' is not a valid cluster name"
-[ -z "$(docker ps -a -q --filter "label=io.x-k8s.kind.cluster=$cluster")" ] ||
+# A failed docker call is not an empty answer: the run cannot tell that the names are free, so it stops.
+found="$(cluster_node_ids)" || fail "docker could not list the containers, so the run cannot tell that the cluster name $cluster is free"
+[ -z "$found" ] ||
   fail "a kind cluster named $cluster already exists. This run does not delete it. Set KIND_CLUSTER_NAME to another name, or delete that cluster yourself."
-[ -z "$(docker ps -a -q --filter "name=^/$registry_name\$")" ] ||
+found="$(docker ps -a -q --filter "name=^/$registry_name\$")" || fail "docker could not list the containers, so the run cannot tell that the name $registry_name is free"
+[ -z "$found" ] ||
   fail "a container named $registry_name already exists. This run does not delete it. Set KIND_CLUSTER_NAME to another name, or remove that container yourself."
 
 # --- Cluster -----------------------------------------------------------------
@@ -210,20 +235,29 @@ docker build --tag "$push_base/counter:$substrate_tag" tests/integration/counter
 build_counter=$!
 
 step "Create the kind cluster"
-# The name was free at the start, so anything that exists under it after this point is from this run.
+# The run does not own the cluster yet. If kind fails, it deletes nothing by name: a late collision with a cluster of
+# the same name looks the same as a partial create. Kind removes what it created on a failure.
+if ! "$kind_bin" create cluster --name "$cluster" --image "$(pinned kindNodeImage)" --config "$here/kind-config.yaml" --wait 180s >"$logs/kind.log" 2>&1; then
+  tail -n 15 "$logs/kind.log" || true
+  fail "kind did not create the cluster $cluster. The run deletes nothing by that name. If a container named $cluster-control-plane remains, verify that it is not yours and remove it yourself."
+fi
+# The cluster is ours only if exactly one node container carries its label. Record that container.
+nodes="$(cluster_node_ids)" || fail "kind created the cluster $cluster, but docker could not list its node. The run deletes nothing. Verify the cluster and delete it yourself."
+[ -n "$nodes" ] && [ "$(printf '%s\n' "$nodes" | wc -l | tr -d ' ')" = 1 ] ||
+  fail "kind created the cluster $cluster, but the label of the cluster does not name exactly one node container ($(printf '%s' "$nodes" | tr '\n' ' ')). The run deletes nothing. Verify them and delete the cluster yourself."
+node_id="$nodes"
 cluster_created=1
-"$kind_bin" create cluster --name "$cluster" --image "$(pinned kindNodeImage)" --config "$here/kind-config.yaml" --wait 180s >"$logs/kind.log" 2>&1
 node="$cluster-control-plane"
 # gVisor needs proxy ARP on the node for pod-to-pod networking on loopback (hack/create-kind-cluster.sh).
-docker exec "$node" sysctl -w net.ipv4.conf.all.proxy_arp=1 >/dev/null
-docker exec "$node" sysctl -e -w net.ipv6.conf.all.proxy_ndp=1 >/dev/null
+docker exec "$node_id" sysctl -w net.ipv4.conf.all.proxy_arp=1 >/dev/null
+docker exec "$node_id" sysctl -e -w net.ipv6.conf.all.proxy_ndp=1 >/dev/null
 
 # Pods and atelet reach the registry by its address on the cluster network.
 # atelet pulls the actor image itself over plain HTTP, and only for a private address.
 registry_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$network\").IPAddress}}" "$registry_id")"
 [ -n "$registry_ip" ] || fail "the registry has no address on the network $network"
-docker exec "$node" mkdir -p "/etc/containerd/certs.d/$registry_ip:5000"
-printf '[host."http://%s:5000"]\n' "$registry_ip" | docker exec -i "$node" tee "/etc/containerd/certs.d/$registry_ip:5000/hosts.toml" >/dev/null
+docker exec "$node_id" mkdir -p "/etc/containerd/certs.d/$registry_ip:5000"
+printf '[host."http://%s:5000"]\n' "$registry_ip" | docker exec -i "$node_id" tee "/etc/containerd/certs.d/$registry_ip:5000/hosts.toml" >/dev/null
 cluster_base="$registry_ip:5000"
 
 step "Wait for the builds and push the images"

@@ -313,7 +313,8 @@ publish-registration:
 	@echo "Digest: $$(python3 -c "import json; print(json.load(open('/tmp/publish-registration-metadata.json'))['containerimage.digest'])")"
 
 # Verifies, with fake docker and kind programs, that run.sh refuses a cluster or registry name that is in use, and
-# deletes only the cluster and the registry that it created. It needs only bash and touches no real container.
+# deletes only the cluster and the registry that it created, also after a failed lookup, a failed create, a late
+# collision and a replaced node. It needs only bash and touches no real container.
 test-integration-isolation:
 	bash tests/integration/isolation-test.sh
 

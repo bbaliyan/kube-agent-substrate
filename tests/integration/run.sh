@@ -9,8 +9,14 @@
 # directory hold every setting, and the script only applies them in order.
 #
 # Needs docker, kubectl, helm, jq, curl and openssl. POLICY_RELOAD=1 (make test-integration-policy-reload)
-# installs the credential provider, verifies the reload of its policy and stops before the snapshot steps. Set KEEP_CLUSTER=1 to keep the
-# cluster and the registry. Set KIND to use a kind binary that you already have.
+# installs the credential provider, verifies the reload of its policy and stops before the snapshot steps.
+# Set KEEP_CLUSTER=1 to keep the cluster and the registry. Set KIND to use a kind binary that you already have.
+#
+# Isolation: the run creates a kind cluster and a registry container, and deletes only those. It never deletes a
+# cluster or a container that exists before it starts. If the cluster name or the registry name is in use, it stops
+# at once and touches nothing. The default names differ between the ordinary run and the policy run, so one does not
+# collide with the other. Set KIND_CLUSTER_NAME to use another name. tests/integration/isolation-test.sh verifies
+# this with mocked tools.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -19,8 +25,12 @@ here="$root/tests/integration"
 
 pinned() { sed -n "s/^$1: *//p" "$here/versions.yaml"; }
 
-cluster="${KIND_CLUSTER_NAME:-substrate-int}"
+if [ "${POLICY_RELOAD:-0}" = 1 ]; then default_cluster=substrate-int-policy; else default_cluster=substrate-int; fi
+cluster="${KIND_CLUSTER_NAME:-$default_cluster}"
 registry_name="$cluster-registry"
+# What this run created. The cleanup deletes these and nothing else.
+cluster_created=0
+registry_id=
 tmp="$(mktemp -d)"
 logs="${LOG_DIR:-$tmp/logs}"
 mkdir -p "$logs"
@@ -49,15 +59,19 @@ cleanup() {
   local code=$?
   [ -z "$proxy_pid" ] || kill "$proxy_pid" 2>/dev/null || true
   [ -z "$forward_pid" ] || kill "$forward_pid" 2>/dev/null || true
-  if [ "$code" -ne 0 ]; then
+  # The diagnosis reads the cluster of this run, so it has nothing to read before the cluster exists.
+  if [ "$code" -ne 0 ] && [ "$cluster_created" = 1 ]; then
     diagnose || true
   fi
   if [ "${KEEP_CLUSTER:-0}" != 1 ]; then
-    "$kind_bin" delete cluster --name "$cluster" >/dev/null 2>&1 || true
-    docker rm -f "$registry_name" >/dev/null 2>&1 || true
+    [ "$cluster_created" != 1 ] || "$kind_bin" delete cluster --name "$cluster" >/dev/null 2>&1 || true
+    [ -z "$registry_id" ] || docker rm -f "$registry_id" >/dev/null 2>&1 || true
     rm -rf "$tmp"
   else
-    log "Kept the cluster $cluster, the registry $registry_name and $tmp (kubeconfig, logs)."
+    kept="$tmp (kubeconfig, logs)"
+    [ -z "$registry_id" ] || kept="the registry $registry_name, $kept"
+    [ "$cluster_created" != 1 ] || kept="the cluster $cluster, $kept"
+    log "Kept what this run created: $kept."
   fi
 }
 proxy_pid=
@@ -141,6 +155,13 @@ for tool in docker kubectl helm jq curl openssl; do
   command -v "$tool" >/dev/null || fail "$tool is not installed"
 done
 
+# Refuse to start when a name is in use. Nothing is deleted here: an existing cluster or registry is not ours.
+[[ "$cluster" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || fail "KIND_CLUSTER_NAME '$cluster' is not a valid cluster name"
+[ -z "$(docker ps -a -q --filter "label=io.x-k8s.kind.cluster=$cluster")" ] ||
+  fail "a kind cluster named $cluster already exists. This run does not delete it. Set KIND_CLUSTER_NAME to another name, or delete that cluster yourself."
+[ -z "$(docker ps -a -q --filter "name=^/$registry_name\$")" ] ||
+  fail "a container named $registry_name already exists. This run does not delete it. Set KIND_CLUSTER_NAME to another name, or remove that container yourself."
+
 # --- Cluster -----------------------------------------------------------------
 
 step "Fetch kind $(pinned kindVersion)"
@@ -173,12 +194,13 @@ fi
 
 step "Build the images in the background"
 # The three builds share nothing, so they run together. The registry takes the pushes.
-docker rm -f "$registry_name" >/dev/null 2>&1 || true
 # The registry lives on the network of the kind nodes from the start. Connecting a container to a second
 # network later broke its published port on a GitHub runner.
 docker network inspect "$network" >/dev/null 2>&1 || docker network create "$network" >/dev/null
-docker run -d --name "$registry_name" --network "$network" -p 127.0.0.1::5000 "$(pinned registryImage)" >/dev/null
-registry_port="$(docker port "$registry_name" 5000/tcp | head -1 | sed 's/.*://')"
+# Create and start are two steps, so the id is known and the cleanup removes the container even if the start fails.
+registry_id="$(docker create --name "$registry_name" --network "$network" -p 127.0.0.1::5000 "$(pinned registryImage)")"
+docker start "$registry_id" >/dev/null
+registry_port="$(docker port "$registry_id" 5000/tcp | head -1 | sed 's/.*://')"
 push_base="127.0.0.1:$registry_port"
 make --no-print-directory image IMAGE="$push_base/substrate-install:$substrate_tag" >"$logs/build-install.log" 2>&1 &
 build_install=$!
@@ -188,6 +210,8 @@ docker build --tag "$push_base/counter:$substrate_tag" tests/integration/counter
 build_counter=$!
 
 step "Create the kind cluster"
+# The name was free at the start, so anything that exists under it after this point is from this run.
+cluster_created=1
 "$kind_bin" create cluster --name "$cluster" --image "$(pinned kindNodeImage)" --config "$here/kind-config.yaml" --wait 180s >"$logs/kind.log" 2>&1
 node="$cluster-control-plane"
 # gVisor needs proxy ARP on the node for pod-to-pod networking on loopback (hack/create-kind-cluster.sh).
@@ -196,7 +220,7 @@ docker exec "$node" sysctl -e -w net.ipv6.conf.all.proxy_ndp=1 >/dev/null
 
 # Pods and atelet reach the registry by its address on the cluster network.
 # atelet pulls the actor image itself over plain HTTP, and only for a private address.
-registry_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$network\").IPAddress}}" "$registry_name")"
+registry_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$network\").IPAddress}}" "$registry_id")"
 [ -n "$registry_ip" ] || fail "the registry has no address on the network $network"
 docker exec "$node" mkdir -p "/etc/containerd/certs.d/$registry_ip:5000"
 printf '[host."http://%s:5000"]\n' "$registry_ip" | docker exec -i "$node" tee "/etc/containerd/certs.d/$registry_ip:5000/hosts.toml" >/dev/null
@@ -217,7 +241,7 @@ digest_of() {
     sleep 5
   done
   cat "$logs/push-$1.log" >>"$logs/push.log"
-  { docker ps -a --filter "name=$registry_name"; docker port "$registry_name"; curl -sv -m 5 "http://$push_base/v2/"; docker logs --tail 5 "$registry_name"; } >>"$logs/push.log" 2>&1 || true
+  { docker ps -a --filter "id=$registry_id"; docker port "$registry_id"; curl -sv -m 5 "http://$push_base/v2/"; docker logs --tail 5 "$registry_id"; } >>"$logs/push.log" 2>&1 || true
   tail -20 "$logs/push.log"
   fail "docker push of $1 failed three times"
 }
@@ -315,7 +339,7 @@ wait_for 300 "the file in $gateway holds the first CA bundle again" gateway_root
 
 if [ "${POLICY_RELOAD:-0}" = 1 ]; then
   step "Verify the credential provider policy reload: grant, malformed file and revoke on one pod"
-  # Synthetic names only. The test creates no Secret and sends no request, so no credential exists to log.
+  # Synthetic names only. This phase creates no Secret and sends no request, so no credential exists to log.
   # What it reads is the /statusz page of the provider, which holds the policy in force. The provider rereads the file
   # when it is asked, and the page asks, so the time below is the time the kubelet takes to project the ConfigMap.
   # What it does not do: send a Resolve call through the gateway. The provider accepts only the identity of the gateway,
@@ -341,7 +365,8 @@ if [ "${POLICY_RELOAD:-0}" = 1 ]; then
     kubectl -n ate-system patch configmap k8s-credential-provider-namespace-policy --type merge \
       -p "$(jq -nc --arg policy "$1" '{data: {"namespace-policy.yaml": $policy}}')" >/dev/null
   }
-  policy_is false false || fail "the provider starts with another policy than the empty one: $(policy_state)"
+  start_state="$(policy_state 2>&1)" || fail "the status page of the provider cannot show a policy: $start_state"
+  [ "$start_state" = '{"granted":false,"error":false}' ] || fail "the provider starts with another policy than the empty one: $start_state"
   log "provider pod $provider ($provider_uid) starts with no grant for policy-probe"
 
   changed_at=$SECONDS

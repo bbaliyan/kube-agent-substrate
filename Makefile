@@ -8,6 +8,8 @@
 #   PLATFORM  target platform of image, such as linux/arm64; empty builds for this host
 #
 # image, test-image and test-integration need Docker. test-integration also needs kubectl, helm, jq, curl and openssl. Run them on the host, not in the devenv image.
+# CI runs test-commit, test-image, test-image-registration, verify-release-upstream and test-integration.
+# Manual only, never in CI: test-integration-policy-reload and test-upstream-provider-reload.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -19,9 +21,9 @@ REGISTRATION_IMAGE ?= substrate-registration:local
 PLATFORM ?=
 export REQUIRE_SIGNOFF := 0
 
-.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-upstream-provider-reload test-integration-policy-reload verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
+.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-integration-isolation test-upstream-provider-reload test-integration-policy-reload verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
 
-test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-examples commit-messages
+test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-integration-isolation test-examples commit-messages
 
 test-fast: secrets
 
@@ -139,18 +141,28 @@ test-ready-pod:
 	done; \
 	echo "ready pod filter: $$ok pods picked and $$refused cases refused"
 
-# The filter of the policy reload test reads the /statusz page of the credential provider. Each file in
-# tests/integration/policy-status is a page, and its .want file is what the filter must give for it.
+# The filter of the policy reload test reads the /statusz page of the credential provider. Each ok-*.json page in
+# tests/integration/policy-status must give the .want output. Each fail-*.json page must make the filter fail, with
+# an error that matches the regex in its .expect file. Both sets must be present, so an empty directory or a
+# filter that never fails cannot pass.
 test-policy-status:
 	set -e; \
-	n=0; \
-	for file in tests/integration/policy-status/*.json; do \
-	  test -f "$$file" || { echo "no fixture: $$file"; exit 1; }; \
-	  got=$$(jq -c --arg atespace policy-probe --arg namespace policy-probe-ns -f tests/integration/policy-status.jq "$$file"); \
+	run() { jq -c --arg atespace policy-probe --arg namespace policy-probe-ns -f tests/integration/policy-status.jq "$$1"; }; \
+	ok=0; refused=0; \
+	for file in tests/integration/policy-status/ok-*.json; do \
+	  test -f "$$file" || { echo "no ok fixture"; exit 1; }; \
+	  got=$$(run "$$file"); \
 	  test "$$got" = "$$(cat "$${file%.json}.want")" || { echo "$$file: the filter gives $$got"; exit 1; }; \
-	  n=$$((n + 1)); \
+	  ok=$$((ok + 1)); \
 	done; \
-	echo "policy status filter: $$n pages read as expected"
+	for file in tests/integration/policy-status/fail-*.json; do \
+	  test -f "$$file" || { echo "no fail fixture"; exit 1; }; \
+	  test -s "$${file%.json}.expect" || { echo "$$file: no .expect file"; exit 1; }; \
+	  if err=$$(run "$$file" 2>&1 >/dev/null); then echo "$$file: the filter accepted the page"; exit 1; fi; \
+	  echo "$$err" | grep -Eq -- "$$(cat "$${file%.json}.expect")" || { echo "$$file: wrong error: $$err"; exit 1; }; \
+	  refused=$$((refused + 1)); \
+	done; \
+	echo "policy status filter: $$ok pages read as expected and $$refused pages refused"
 
 # The opt-in provider values must turn the provider on, and the ordinary values must keep it off, so that the
 # snapshot test is the same with and without the overlay file.
@@ -164,8 +176,8 @@ test-integration-overlay:
 	! doc -f tests/integration/credential-provider-values.yaml | grep -q '"enabled":false' || { echo 'the opt-in values keep the disabled setting'; exit 1; }; \
 	echo 'integration values: the provider is off by default and on with the overlay'
 
-# Runs the policy reload tests of the provider in the source of the pinned release, with the pinned Go image.
-# Needs Docker and the network. They exercise the grant, the refusal, a malformed file and a missing file on a
+# Manual only. CI never runs it. Runs the policy reload tests of the provider in the source of the pinned release,
+# with the pinned Go image. They call the authorizer in process: they send no gRPC call. Needs Docker and the network. They exercise the grant, the refusal, a malformed file and a missing file on a
 # policy file that is swapped the way the kubelet swaps a ConfigMap volume. Nothing is built into an image.
 test-upstream-provider-reload:
 	set -e; \
@@ -180,8 +192,9 @@ test-upstream-provider-reload:
 	  grep -E '^(--- |ok|PASS)' /tmp/out.txt; \
 	  for name in TestLoadNamespaceAuthorizerReloads TestNamespaceAuthorizerPoliciesAreOred; do grep -q -- \"--- PASS: \$$name\" /tmp/out.txt || { echo \"\$$name did not pass or did not run\"; exit 1; }; done"
 
-# The opt-in kind run: installs with the credential provider and verifies the reload of its policy file on one
-# provider pod. It stops after that and skips the snapshot lifecycle. The run uses its own kind cluster and registry.
+# Manual only. CI never runs it. It installs with the credential provider and verifies the reload of its policy file
+# on one provider pod. After the install and the native CA step it stops, so it skips the worker pool, the actor and
+# the snapshot steps. It uses its own cluster name, substrate-int-policy, and refuses to start if that name is in use.
 test-integration-policy-reload:
 	POLICY_RELOAD=1 bash tests/integration/run.sh
 
@@ -298,6 +311,11 @@ publish-registration:
 	docker buildx build --platform linux/amd64,linux/arm64 --push --tag "$(REGISTRATION_IMAGE)" --metadata-file /tmp/publish-registration-metadata.json images/substrate-registration
 	@echo "Published $(REGISTRATION_IMAGE)"
 	@echo "Digest: $$(python3 -c "import json; print(json.load(open('/tmp/publish-registration-metadata.json'))['containerimage.digest'])")"
+
+# Verifies, with fake docker and kind programs, that run.sh refuses a cluster or registry name that is in use, and
+# deletes only the cluster and the registry that it created. It needs only bash and touches no real container.
+test-integration-isolation:
+	bash tests/integration/isolation-test.sh
 
 # Installs Substrate on a kind cluster with the charts and the production images, registers a
 # sample actor and checks that it suspends and resumes. It is not part of test-commit: it needs

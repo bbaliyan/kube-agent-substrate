@@ -60,20 +60,39 @@ In the CA steps, Envoy logged a failed reload of the malformed bundle, and the g
 
 A read of the status page makes the provider reread the file. So the policy times include the kubelet projection and the polling.
 
+### OTLP and default trust configuration
+
+On a separate amd64 kind install at `3b00d6d`, two manual Helm upgrades changed one setting at a time. These checks used the chart and locally built images. The original gateway test on this cluster stopped before the actor steps.
+
+1. Setting `otlp.enabled=false` replaced the provider pod. The new pod was ready with the `substrate-install/otel-sha256` annotation. The OTLP endpoint was absent from `ate-otel-config`, trace export and worker metric export were disabled, and control-plane metrics used Prometheus.
+2. Removing `config.atenet.egress.upstreamCABundleConfigMap` rolled out a ready gateway without the `egress-upstream-ca` volume. This checked the default configuration only. It did not send a request to a public origin.
+
 ## Evidence still missing
 
-- The install and registration images of this release are not published. Their digests do not exist yet.
+- The install and registration images of this release are not published. The [image verification procedure](image-provenance.md) requires a successful publish on `main` before downstream consumers can use their digests.
 - The AWS and S3-compatible examples are not rendered against published images. A real install on AWS, with IAM access to S3, is not run.
 - arm64 is not run at runtime. CI only builds the arm64 images.
-- The gateway test (below) is not run yet, so there is no evidence for TLS trust or enforcement. The kind runs do not use TLS to the object store.
+- The gateway test uses private origins only. The kind runs do not use TLS to the object store.
 - `make test-upstream-provider-reload` calls the authorizer in process and sends no gRPC call. CI does not run it, `make test-integration-policy-reload` or `make test-integration-gateway`.
-- The OTLP hash on `k8s-credential-provider` is verified on the real v1.1.0 manifest (`make test-image`). No cluster has shown that the provider pod rolls when the `otlp` values change, or that a policy-only change leaves it alone.
 - The comment in `charts/substrate-install/templates/_helpers.tpl` that `atelet` exits when `ATE_STORAGE_BACKEND` is set was written for v1.0.1. These runs did not verify that it still holds.
 - The refusal and failure paths of `tests/integration/run.sh` are verified only with mocked tools (`make test-integration-isolation`).
 
 ## The data plane through the gateway
 
-`make test-integration-gateway` sends requests of an actor through the egress gateway that the chart installed. It is manual, and CI does not run it. No run of it is recorded here yet.
+`make test-integration-gateway` sends requests of an actor through the egress gateway that the chart installed. It is manual, and CI does not run it. It passed in 1,003 seconds on an isolated amd64 kind cluster running Kubernetes v1.37.0. The run started at `72521fb` and loaded the stricter `gateway.sh` from `196e054` before the actor steps. That script was the only change between the commits.
+
+The origin initially received no credential on a request without an Authorization header. A request with a placeholder returned 403. Each time below starts at the policy update and ends at the first verified gateway result. Polling the status page triggers a reread before the request.
+
+| Policy update | Gateway result | Seconds |
+|---|---|---:|
+| Grant | Origin received the synthetic credential | 49 |
+| Malformed policy | Injection continued | 73 |
+| Revoke | 403 | 67 |
+| Malformed policy | 403 | 67 |
+| Restore grant | Injection resumed | 80 |
+| Final revoke | 403 | 64 |
+
+The provider and gateway each kept their pod UID with zero restarts. The log scan found no synthetic token. The first CA allowed origin A and rejected B. After the second CA reached the pod in 90 seconds, B succeeded and A failed. The mixed bundle arrived in 52 seconds. Both A and B succeeded and the third origin failed. Each TLS refusal returned 503 with a matching Envoy certificate verification error.
 
 The test uses the fixtures of the pinned release, built by `tests/integration/gateway/Dockerfile`:
 
@@ -92,7 +111,7 @@ It verifies:
 - An origin of an untrusted CA gets 503, and the gateway log gives `CERTIFICATE_VERIFY_FAILED`.
 - A rotation of the bundle from one CA to another moves the trust from one origin to the other.
 - A bundle of the public roots and two private CAs trusts both origins, and still refuses the third.
-- No log of the gateway, the provider, the router or `atelet` holds the credential.
+- No log of the gateway, the provider, the router, `atelet` or the workers holds the credential.
 
 Run it on a host with Docker, `kubectl`, `helm`, `jq`, `curl` and `openssl`:
 

@@ -279,7 +279,7 @@ A change to the ConfigMap does not change the install hash, so no new Job runs a
 
 Anyone who holds a CA in the bundle can issue a certificate that the gateway accepts for any host name.
 
-What is verified without a cluster: the render of both profiles, the schema, the refused inputs, that the OTLP hash stays, and that the manifest of the release keeps what the native patch of `ate-setup` replaces (`make test-image`). `make test-integration` installs with a test CA bundle in a ConfigMap. In its kind cluster it then verifies the mount, and that a rotated bundle and a malformed bundle reach the file in the running gateway pod without a restart. It records the time until the rotation arrives. It does not send a request to an origin: no check yet covers a signed origin, an untrusted issuer and public roots together.
+What is verified without a cluster: the render of both profiles, the schema, the refused inputs, that the OTLP hash stays, and that the manifest of the release keeps what the native patch of `ate-setup` replaces (`make test-image`). `make test-integration` installs with a test CA bundle in a ConfigMap. In its kind cluster it then verifies the mount, and that a rotated bundle and a malformed bundle reach the file in the running gateway pod without a restart. It records the time until the rotation arrives. Use `make test-integration-gateway` to check HTTPS requests against private origins before and after rotation. Its mixed bundle includes public roots, but the test contacts only in-cluster origins.
 
 ### OTLP export
 
@@ -559,9 +559,10 @@ If the install Job fails:
 | `make test-image-registration` | a host with Docker | Builds the registration image, runs its tools and verifies the release and commit of `kubectl-ate` |
 | `make test-integration` | a host with Docker, `kubectl`, `helm`, `jq`, `curl` and `openssl` | The full lifecycle on kind, including the snapshot steps |
 | `make test-integration-policy-reload` | the same as `make test-integration` | Manual. Installs on kind with the credential provider, and verifies the reload of its policy file. It stops after that and skips the worker pool, the actor and the snapshot steps |
+| `make test-integration-gateway` | the same as `make test-integration` | Manual. Sends requests from a probe actor through the installed gateway to check credential injection, denial, malformed policies and TLS trust. See [the test procedure](docs/release-v1.1.0.md#the-data-plane-through-the-gateway) |
 | `make test-upstream-provider-reload` | a host with Docker and the network | Manual. Runs the reload tests of the credential provider from the source of the pinned release, in the pinned Go image. They check the grant, the refusal, a malformed file and a missing file. They call the authorizer in process |
 
-CI runs `make test-commit`, `make test-image`, `make test-image-registration`, `make verify-release-upstream` and `make test-integration`. The two manual targets, `make test-integration-policy-reload` and `make test-upstream-provider-reload`, are not in CI and not in `make test-commit`. The render checks do not prove that an install works.
+CI runs `make test-commit`, `make test-image`, `make test-image-registration`, `make verify-release-upstream` and `make test-integration`. The three manual targets, `make test-integration-policy-reload`, `make test-integration-gateway` and `make test-upstream-provider-reload`, are not in CI and not in `make test-commit`. The render checks do not prove that an install works.
 
 `tests/otel-provider/test-image.sh` is the `patch-credential-provider` part of `make test-image`. It runs the step in the install image on the real `k8s-credential-provider.yaml`. It verifies that the hash lands on the Deployment, that it follows the `otlp` values only, that the policy mount stays, and that the step fails with its message if the manifest drops the Deployment or the `envFrom`.
 
@@ -590,7 +591,7 @@ The run creates one kind cluster and one registry container, and deletes only th
 4. Writes an empty policy, and waits until the grant is gone and the error is clear.
 5. After each change, verifies that the pod has the same uid and restart count.
 
-It logs the seconds until each change shows. The policy steps use synthetic names, create no Secret and send no request. They read only the status page of the provider, through the port-forward. They do not use an external endpoint. The harness around them does what the section above says. The mode stops after the policy steps, so the worker pool, the actor registration, the suspend and resume, and the snapshot steps do not run in it. Only `make test-integration` covers those, and it does not change: the provider stays off.
+It logs the seconds until each change shows. The policy steps use synthetic names, create no Secret and send no request. They read only the status page of the provider, through the port-forward. They do not use an external endpoint. The harness around them does what the section above says. The mode stops after the policy steps, so the worker pool, the actor registration, the suspend and resume, and the snapshot steps do not run in it. Only `make test-integration` covers snapshot restore. It leaves the provider off.
 
 What this mode does not verify: a refused or allowed credential request through the gateway. The provider accepts only the identity of the gateway, and the sample actor makes no request through it. The Go tests of the release cover the grant, the refusal, the malformed file and the missing file, and `make test-upstream-provider-reload` runs them. Those tests call the authorizer in process on a file that they swap. They send no gRPC call and use no mTLS, no gateway and no projected ConfigMap volume. The time that the run reports includes the polling of the status page, which makes the provider reread the file.
 

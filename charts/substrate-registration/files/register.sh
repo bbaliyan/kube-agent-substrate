@@ -23,9 +23,9 @@
 #   unknown    hold it before anything else (no state, or ACTOR_STATE_UNSPECIFIED), whatever the template.
 #   suspended  move it in place. If the server refuses, read the actor again: it may be busy now. If it is still
 #              suspended, hold it: the actor keeps its template and state.
-#   crashed    revert it to its last snapshot, then read it again and act on the new state. If the server
+#   crashed    revert it to its latest durable snapshot, if any, then read it again and act on the new state. If the server
 #              refuses, read it again. If it is still crashed, hold it.
-#   reverting  wait, with a limit, until the revert is done, then read it again. A sync sends no second revert.
+#   reverting  repeat the idempotent revert to finish an interrupted request, then read the actor again.
 #   deleting   wait, with a limit, until the delete is done, then create the actor. A sync sends no delete.
 #   other      busy (for example running): leave it. A later sync moves it once it is suspended.
 # A held or busy actor stays as it is, with its egress policy and its templates, and the Job fails
@@ -332,14 +332,13 @@ move_actor() {
   esac
 }
 
-# Returns a crashed actor to its last snapshot. The revert is idempotent on the server, and it also accepts an actor
+# Keeps the latest durable snapshot, if any. The revert is idempotent on the server, and it also accepts an actor
 # in REVERTING: each step keys on a stored field, so a call finishes a request that an earlier run did not. It returns 1
-# when the server refuses with FailedPrecondition, for example when the actor has no snapshot. The actor stays as it
-# is. It returns 2 when the server answers Aborted, because another operation holds the lease of the actor.
+# on FailedPrecondition and 2 on Aborted when another operation holds the lease of the actor.
 revert_actor() {
   local actor="$1" atespace="$2" out
   if out=$(ate revert actor "$actor" -a "$atespace" 2>&1); then
-    log "Actor $atespace/$actor had crashed. Reverted it to its last snapshot."
+    log "Reverted actor $atespace/$actor. Only the latest durable snapshot, if any, is retained."
     return 0
   fi
   case "$out" in
@@ -415,7 +414,7 @@ reconcile_actor() {
       ACTOR_STATE_CRASHED | ACTOR_STATE_REVERTING)
         # A crash loses the worker of the actor, as a roll of the worker pods does. Nothing else repairs it,
         # because the template can be current. Revert is the repair that upstream gives: the actor keeps its
-        # identity, its volumes and its egress policy, and returns to its last snapshot. A request that an
+        # identity, its volumes and its egress policy, and its latest durable snapshot, if any. A request that an
         # earlier run or client left in REVERTING does not finish by waiting: the same call finishes it.
         status=0
         revert_actor "$actor" "$atespace" || status=$?

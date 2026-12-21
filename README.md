@@ -460,7 +460,7 @@ The Job cannot set the guard until `kubectl ate` exposes it.
 | Missing | Creates it. | Fails with the server error. |
 | No state, `ACTOR_STATE_UNSPECIFIED` or a state that this release does not know | Holds the actor before it looks at the template, also when the template is current. It makes no egress update and no cleanup. | Run `kubectl ate get actor <name> -a <atespace> -o json`, then sync again. |
 | Suspended, older template | Moves it in place. It keeps its identity and volumes, and its memory restarts from the new template. | If the server refuses the move, the Job reads the actor again. If it runs now, it is busy. If it is still suspended, the Job holds it with its state and template. Read the server message in the log. Keep the old template in the values until the owner of the actor decides. |
-| Crashed | Reverts it to its last snapshot, then reads it again. If its template is older, it then moves the actor as above. | If the server refuses the revert, the Job reads the actor again. If another client has reverted it, the Job goes on. If it is still crashed, the Job holds it. Read the server message in the log. |
+| Crashed | Reverts it, keeping the latest durable snapshot if one exists, then reads it again. If its template is older, it then moves the actor as above. | If the server refuses the revert, the Job reads the actor again. If another client has reverted it, the Job goes on. If it is still crashed, the Job holds it. Read the server message in the log. |
 | Reverting | Calls the revert again. The server finishes a request that an earlier run or client left in this state. Waiting alone never finishes it. Then the Job reads the actor again. | If the server refuses, the Job reads the actor again, and holds it if it is still reverting. |
 | Deleting | Waits until the delete is done, then creates the actor. The Job sends no delete. | If the delete is not done after `waitSeconds`, the Job holds the actor. If an operator or an interrupted `unregister` started the delete, run the same delete again by hand, then sync. |
 | Running, resuming or suspending, with an older template | Leaves it. This is a busy actor. | Suspend it, or wait until it suspends, and sync again. |
@@ -546,7 +546,9 @@ The inputs of the install Job change, so a new Job runs. The new release rolls t
 
 To lose no work, run step 0 first. If an actor is running, suspend it with a synchronous snapshot: `kubectl ate suspend actor <name> -a <atespace> --mode=sync`. A suspended actor does not crash on the roll.
 
-If an actor crashes, the registration Job reverts it to its last snapshot. The actor keeps its identity and its volumes. Work since that snapshot is lost. Do not change `postgres.storage` on an installed cluster.
+In a shared atespace, give each actor and template-only entry a unique prefix within the first 52 characters. Cleanup matches that prefix and can remove unused templates with the same prefix.
+
+If an actor crashes, the registration Job reverts it. The actor keeps its identity, volumes and latest durable snapshot, if any. A successful revert does not guarantee a snapshot exists. Work since the last durable snapshot is lost. Do not change `postgres.storage` on an installed cluster.
 
 ### Move from `egress.trustedCaPem`
 

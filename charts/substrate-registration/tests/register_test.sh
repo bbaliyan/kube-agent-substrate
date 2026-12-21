@@ -117,7 +117,7 @@ case "$verb $kind" in
     if [ -e "$s/abort-revert-once" ]; then rm "$s/abort-revert-once"; aborted; fi
     # Another client reverts the actor first: the server refuses, and the actor is suspended.
     if [ -e "$s/refuse-revert-and-suspend" ]; then read -r t _ <"$s/actors/$(key "$name")"; echo "$t ACTOR_STATE_SUSPENDED" >"$s/actors/$(key "$name")"; echo "rpc error: code = FailedPrecondition desc = actor is not crashed" >&2; exit 1; fi
-    if [ -e "$s/refuse-revert" ]; then echo "rpc error: code = FailedPrecondition desc = no snapshot to revert to" >&2; exit 1; fi
+    if [ -e "$s/refuse-revert" ]; then echo "rpc error: code = FailedPrecondition desc = revert refused" >&2; exit 1; fi
     if [ -e "$s/fail-revert" ]; then echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; fi
     read -r t st <"$s/actors/$(key "$name")"
     # The revert is idempotent: a call on a reverting actor finishes it. A first call can stop at REVERTING.
@@ -303,20 +303,20 @@ expect_calls "revert actor web
 configure "$t2" two
 touch "$work/state/refuse-revert"
 echo "web-$t2 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
-expect_refusal "refused to revert" "crashed, no snapshot"
+expect_refusal "refused to revert" "crashed, revert refused"
 expect_calls "revert actor web
 " "a crashed actor that cannot be reverted is left alone"
 grep -q "kubectl ate get actor web -a apps" "$work/out"
 must_not_match "kubectl ate delete" "a refusal must not advise a delete"
 echo "ok: the refusal names a read-only command and gives no delete command"
-expect_refusal "refused to revert" "crashed, no snapshot, second run"
+expect_refusal "refused to revert" "crashed, revert refused, second run"
 expect_calls "revert actor web
 " "a retry repeats only the revert"
 
 configure "$t1" two
 echo "web-$t2 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
 touch "$work/state/templates/web-$t2"
-expect_refusal "refused to revert" "crashed, no snapshot, old template"
+expect_refusal "refused to revert" "crashed, revert refused, old template"
 expect_calls "revert actor web
 " "a crashed actor with an old template that cannot be reverted keeps its template"
 [ -e "$work/state/templates/web-$t2" ] || { echo "FAIL: the template of the crashed actor was deleted" >&2; exit 1; }

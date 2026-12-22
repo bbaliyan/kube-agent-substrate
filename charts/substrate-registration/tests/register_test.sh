@@ -176,7 +176,7 @@ chmod +x "$work/bin/"*
 run() {
   : >"$work/state/calls"
   PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="${plan_file:-$work/plan}" BINDINGS="$work/bindings" TMPDIR="$work/tmp" \
-    POLL_SECONDS=0 WAIT_SECONDS="${wait_seconds:-1}" bash "$here/../files/register.sh" >"$work/out" 2>&1
+    POLL_SECONDS=0 WAIT_SECONDS="${wait_seconds:-1}" ACTOR_DATA_WAIT_SECONDS=1 bash "$here/../files/register.sh" >"$work/out" 2>&1
 }
 
 run_unregister() {
@@ -256,6 +256,30 @@ delete actor-template web-$t1
 
 pass "rerun after swap"
 expect_calls "" "a rerun after the swap changes nothing"
+
+# The new template does not start, for example because its image cannot be pulled. The actor keeps its old template.
+configure "$t1" two
+touch "$work/state/golden-failed"
+expect_refusal "the new template web-$t1 does not start: WarmupFailed" "new template fails"
+expect_calls "create actor-template web-$t1
+" "a suspended actor does not move to a template that does not start"
+[ -e "$work/state/templates/web-$t2" ] || { echo "FAIL: the template of the actor was deleted" >&2; exit 1; }
+must_match "keeps working on web-$t2" "the message says that the actor still works"
+expect_refusal "does not start" "new template fails, second run"
+expect_calls "delete actor-template web-$t1
+create actor-template web-$t1
+" "a later run makes the failed template again, because the server does not build it again"
+configure "$t2" two
+pass "back to the old values"
+expect_calls "delete actor-template web-$t1
+" "the old values need no move, and the failed template goes"
+rm "$work/state/golden-failed"
+configure "$t1" two
+touch "$work/state/golden-pending"
+expect_refusal "did not build its golden snapshot in time" "new template, build too slow"
+expect_calls "create actor-template web-$t1
+" "a suspended actor does not move before the new template is proven"
+rm "$work/state/golden-pending" "$work/state/templates/web-$t1"
 
 # The server refuses the in-place update: the actor, its template and its state stay, and the Job fails.
 configure "$t1" two
@@ -495,10 +519,9 @@ expect_calls "delete actor-template web-$t1
 
 configure "$t1" two
 rm "$work/actors/web/template-name"
-if run; then
-  echo "FAIL: the script ran on a ConfigMap that is not current" >&2
-  exit 1
-fi
+status=0
+run || status=$?
+[ "$status" = 3 ] || { echo "FAIL: a ConfigMap that is not current gave exit code $status, not 3, which ends the Job" >&2; exit 1; }
 expect_calls "" "a ConfigMap that is not current changes nothing"
 echo "ok: the script refuses a ConfigMap that does not hold the planned template"
 
@@ -589,6 +612,13 @@ if run; then echo "FAIL: a failed golden snapshot did not fail the Job" >&2; exi
 grep -q "FAILED: the golden snapshot of apps/web-$t1 failed: WarmupFailed" "$work/out"
 expect_calls "create actor-template web-$t1
 " "a failed golden snapshot fails the Job with its error"
+if run; then echo "FAIL: a golden snapshot that failed again did not fail the Job" >&2; exit 1; fi
+expect_calls "delete actor-template web-$t1
+create actor-template web-$t1
+" "a later run makes the failed template of a template-only entry again"
+echo "web-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/session-1"
+if run; then echo "FAIL: a failed golden snapshot in use did not fail the Job" >&2; exit 1; fi
+expect_calls "" "a failed template that an actor uses stays"
 rm "$work/state/golden-failed"
 rm -rf "$work/state"/{actors,templates,policies}/*
 

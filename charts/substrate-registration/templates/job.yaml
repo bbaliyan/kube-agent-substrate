@@ -13,6 +13,12 @@ spec:
   backoffLimit: {{ .Values.backoffLimit }}
   activeDeadlineSeconds: {{ .Values.activeDeadlineSeconds }}
   ttlSecondsAfterFinished: {{ .Values.ttlSecondsAfterFinished }}
+  # Exit code 3: the ConfigMap of an actor never came. Another try would only wait again, and Argo CD does not
+  # sync a corrected commit while the Job runs.
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes: {containerName: register, operator: In, values: [3]}
   template:
     metadata:
       labels:
@@ -41,6 +47,7 @@ spec:
           env:
             - {name: SUBSTRATE_NAMESPACE, value: {{ .Values.substrate.namespace | quote }}}
             - {name: WAIT_SECONDS, value: {{ .Values.waitSeconds | quote }}}
+            - {name: ACTOR_DATA_WAIT_SECONDS, value: {{ .Values.actorDataWaitSeconds | quote }}}
             - {name: TOKEN_FILE, value: /var/run/ate/token}
           {{- with .Values.resources }}
           resources:

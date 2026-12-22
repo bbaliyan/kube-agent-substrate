@@ -17,6 +17,18 @@ tests:
           path: spec.template.spec.volumes[0].configMap.name
           pattern: "^RELEASE-NAME-substrate-registration-[a-f0-9]{10}$"
 
+  - it: ends the Job at once when the ConfigMap of an actor never comes
+    template: templates/job.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: ACTOR_DATA_WAIT_SECONDS, value: "300"}
+      - equal:
+          path: spec.podFailurePolicy.rules
+          value:
+            - action: FailJob
+              onExitCodes: {containerName: register, operator: In, values: [3]}
+
   - it: plans another template name when the template of an actor changes, which gives the Job another name
     template: templates/configmap.yaml
     set:

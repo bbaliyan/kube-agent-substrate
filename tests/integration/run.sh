@@ -151,8 +151,8 @@ refresh_token() {
   kubectl -n "$release_ns" create token substrate-registration --audience "api.ate-system.svc" --duration 2h >"$tmp/token"
 }
 # The demo counter answers each request with three counters: memory, file and root filesystem.
-# The sample actor has no durable volume, so the test reads the memory and the root filesystem counters.
-# They continue across a suspend and a resume only if the snapshot kept the state.
+# The file counter is in a durable directory. All three continue across a suspend and a resume only if the
+# snapshot kept the state. After a move to a new template, only the file counter continues.
 # The proxy uses the ate-client identity that kubectl ate creates from the kubeconfig.
 proxy_port=$((20000 + RANDOM % 20000))
 start_proxy() {
@@ -164,14 +164,14 @@ counters() {
   local raw
   raw="$(curl -sS -m 60 "http://127.0.0.1:$proxy_port/")" || return 1
   echo "$raw" >>"$logs/counter-raw.txt"
-  echo "$raw" | sed -n 's/^preserved memory count: \([0-9]*\) | preserved file counter: -*[0-9]* | preserved rootfs counter: \([0-9]*\).*/\1 \2/p'
+  echo "$raw" | sed -n 's/^preserved memory count: \([0-9]*\) | preserved file counter: \([0-9]*\) | preserved rootfs counter: \([0-9]*\).*/\1 \2 \3/p'
 }
 # Verifies that the next request continues the counters from the values in $1.
 expect_continued() {
   local before="$1" after want
   after="$(counters)"
   set -- $before
-  want="$(($1 + 1)) $(($2 + 1))"
+  want="$(($1 + 1)) $(($2 + 1)) $(($3 + 1))"
   [ "$after" = "$want" ] || fail "the actor lost state: counters were '$before', expected '$want' after the resume, got '$after'"
   log "counters continued: $before -> $after"
 }
@@ -664,10 +664,12 @@ uid_after="$(ate get actor counter -a harness -o json | jq -r '.metadata.uid')"
 actor_is ACTOR_STATE_SUSPENDED || fail "the actor is not SUSPENDED after the swap"
 ate resume actor counter -a harness >/dev/null
 wait_for 300 "the actor with the new template is RUNNING" actor_is ACTOR_STATE_RUNNING
-# A new template is a new process: its counters start again. Only the identity of the actor stays.
+# A new template is a new process on a new root filesystem, so those counters start again. The identity of the actor
+# and its durable directory stay.
 swapped_counters="$(counters)"
-[ "$swapped_counters" = "1 1" ] || fail "the counters after the swap are '$swapped_counters', expected a restart at '1 1'"
-log "after the swap the counters restart: $last_counters -> $swapped_counters"
+set -- $last_counters
+[ "$swapped_counters" = "1 $(($2 + 1)) 1" ] || fail "the counters after the swap are '$swapped_counters', expected '1 $(($2 + 1)) 1': only the durable directory continues"
+log "after the swap only the counter in the durable directory continues: $last_counters -> $swapped_counters"
 last_counters="$(counters)"
 log "the actor moved from $template_before to $template_after, kept its uid and runs"
 

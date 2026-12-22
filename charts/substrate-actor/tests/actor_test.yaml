@@ -61,6 +61,77 @@ tests:
           path: data["template.yaml"]
           pattern: "trust-bundle|systemInfo"
 
+  - it: mounts each durable directory in name order, after the trust bundle
+    values:
+      - ../ci/onprem-values.yaml
+    template: templates/actor.yaml
+    documentSelector:
+      path: metadata.name
+      value: pr-review-actor
+    asserts:
+      - matchRegex:
+          path: data["template.yaml"]
+          pattern: "  volumeMounts:\n  - name: egress-trust-bundle\n    mountPath: /run/ate/egress-trust-bundle\n  - name: home\n    mountPath: /home/agent\n  - name: workspace\n    mountPath: /workspace\nsnapshotConfig:"
+      - matchRegex:
+          path: data["template.yaml"]
+          pattern: "        path: trust-bundle.pem\n- name: home\n  durableDir: \\{\\}\n- name: workspace\n  durableDir: \\{\\}"
+
+  - it: mounts a durable directory without the trust bundle
+    set:
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          durableDirs: {data: /data}
+    template: templates/actor.yaml
+    asserts:
+      - matchRegex:
+          path: data["template.yaml"]
+          pattern: "  volumeMounts:\n  - name: data\n    mountPath: /data\n"
+      - matchRegex:
+          path: data["template.yaml"]
+          pattern: "\nvolumes:\n- name: data\n  durableDir: \\{\\}"
+      - notMatchRegex:
+          path: data["template.yaml"]
+          pattern: "trust-bundle"
+
+  - it: rejects the name of the trust bundle volume for a durable directory
+    set:
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          durableDirs: {egress-trust-bundle: /data}
+    asserts:
+      - failedTemplate:
+          errorPattern: "egress-trust-bundle"
+
+  - it: rejects a durable directory at the root
+    set:
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          durableDirs: {data: /}
+    asserts:
+      - failedTemplate:
+          errorPattern: "durableDirs/data"
+
+  - it: rejects a durable directory whose path is not clean
+    set:
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          durableDirs: {data: /data/../etc}
+    asserts:
+      - failedTemplate:
+          errorPattern: "durableDirs/data"
+
   - it: renders one config map per actor
     values:
       - ../ci/aws-multi-values.yaml

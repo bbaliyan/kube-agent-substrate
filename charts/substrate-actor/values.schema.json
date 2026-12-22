@@ -85,6 +85,18 @@
           "type": "boolean",
           "description": "Mounts the trust bundle of the egress gateway and the public roots at /run/ate/egress-trust-bundle/trust-bundle.pem. An https egress rule needs it. The application must trust that file, for example through SSL_CERT_FILE."
         },
+        "durableDirs": {
+          "type": "object",
+          "description": "Volume name to mount path. The contents of these directories stay when the actor moves to a new template. The rest of the root filesystem does not. The server refuses a move that changes the volumes or the mounts of an actor.",
+          "propertyNames": { "allOf": [{ "$ref": "#/definitions/dnsLabel" }, { "not": { "const": "egress-trust-bundle" } }] },
+          "additionalProperties": {
+            "type": "string",
+            "description": "An absolute path without a trailing slash, and without . or .. in it.",
+            "maxLength": 4096,
+            "pattern": "^(/[^/:\\s]+)+$",
+            "not": { "pattern": "/\\.\\.?(/|$)" }
+          }
+        },
         "egress": { "type": "array", "items": { "$ref": "#/definitions/egressRule" } },
         "templateOnly": {
           "type": "boolean",

@@ -15,6 +15,9 @@ actors:
     wakeupProbe:
       path: /readyz
       port: 80
+    # The counter keeps one of its counts in this directory.
+    durableDirs:
+      data: /home/counter
     egress:
       - protocol: https
         hostnames: [example.com]

@@ -56,7 +56,7 @@ tests:
       - equal:
           path: data.plan
           value: |
-            pr-review reviews pr-review-a1f2c33f47 29094721af cold
+            pr-review reviews pr-review-5a67040057 29094721af cold
 
   - it: plans the template name that the substrate-actor chart renders
     template: templates/configmap.yaml
@@ -64,7 +64,7 @@ tests:
       - equal:
           path: data.plan
           value: |
-            pr-review reviews pr-review-8659c5a91c 29094721af cold
+            pr-review reviews pr-review-0aeeb562dd 29094721af cold
 
   - it: plans a warm actor as warm, with the template name of the same actor that is not warm
     template: templates/configmap.yaml

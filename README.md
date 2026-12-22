@@ -381,6 +381,7 @@ The chart renders one ConfigMap for each actor, with the ActorTemplate and the e
 | `wakeupProbe` | no | `path`, `port` and `timeoutSeconds` (default 30) |
 | `egress` | no | Rules with `protocol` (`http`, `https` or `tlsPassthrough`), `hostnames`, `ports` and an optional credential: `credential` for one header, or `credentials` for a list of up to 16 (see below) |
 | `egressTrustBundle` | no | Mounts the egress gateway CA (see below) |
+| `durableDirs` | no | Directories that stay when the actor moves to a new template: volume name to mount path (see below) |
 | `warm` | no | If `true`, the registration Job resumes the actor when it is suspended. Default `false`. See below. |
 | `templateOnly` | no | If `true`, the entry defines a template and no actor. Default `false`. See below. |
 
@@ -405,6 +406,18 @@ egress:
 Two rules for the same host and port are refused by the control plane, so the list must be in one rule.
 
 An `https` egress rule ends TLS at the egress gateway, so the application must trust the gateway CA. Set `egressTrustBundle: true`. The chart then mounts the gateway CA and the public roots in one file, `/run/ate/egress-trust-bundle/trust-bundle.pem`. Point the application at the file, for example with `SSL_CERT_FILE`. Python `requests` reads `REQUESTS_CA_BUNDLE`.
+
+A change of the image or of another template field moves the actor to a new template. Its root filesystem then restarts from the image, and only its durable directories stay. Put the data that must survive an update in `durableDirs`:
+
+```yaml
+durableDirs:
+  home: /home/agent
+  workspace: /workspace
+```
+
+- A durable directory starts empty. It hides the files that the image has at that path.
+- It belongs to root and has the mode `0777`, so each user can write to it. `git` refuses a repository at the mount path itself, because another user owns it. Set `safe.directory` for that path.
+- Choose the directories before the first registration. The server refuses to move an existing actor when a name, a path or the number of directories changes. The Job then holds the actor. To change them, you must delete the actor, and its state is lost.
 
 ## Register actors
 
@@ -462,7 +475,7 @@ The Job cannot set the guard until `kubectl ate` exposes it.
 |---|---|---|
 | Missing | Creates it. | Fails with the server error. |
 | No state, `ACTOR_STATE_UNSPECIFIED` or a state that this release does not know | Holds the actor before it looks at the template, also when the template is current. It makes no egress update and no cleanup. | Run `kubectl ate get actor <name> -a <atespace> -o json`, then sync again. |
-| Suspended, older template | Proves the new template first: it waits until the server has built the golden snapshot. Then it moves the actor in place. The actor keeps its identity and volumes, and its memory restarts from the new template. | If the new template does not start, for example because its image cannot be pulled, the Job holds the actor. The actor keeps working on its old template. If the server refuses the move, the Job reads the actor again. If it runs now, it is busy. If it is still suspended, the Job holds it with its state and template. Read the server message in the log. Keep the old template in the values until the owner of the actor decides. |
+| Suspended, older template | Proves the new template first: it waits until the server has built the golden snapshot. Then it moves the actor in place. The actor keeps its identity and volumes, and its memory and root filesystem restart from the new template. | If the new template does not start, for example because its image cannot be pulled, the Job holds the actor. The actor keeps working on its old template. If the server refuses the move, the Job reads the actor again. If it runs now, it is busy. If it is still suspended, the Job holds it with its state and template. Read the server message in the log. Keep the old template in the values until the owner of the actor decides. |
 | Crashed | Reverts it, keeping the latest durable snapshot if one exists, then reads it again. If its template is older, it then moves the actor as above. | If the server refuses the revert, the Job reads the actor again. If another client has reverted it, the Job goes on. If it is still crashed, the Job holds it. Read the server message in the log. |
 | Reverting | Calls the revert again. The server finishes a request that an earlier run or client left in this state. Waiting alone never finishes it. Then the Job reads the actor again. | If the server refuses, the Job reads the actor again, and holds it if it is still reverting. |
 | Deleting | Waits until the delete is done, then creates the actor. The Job sends no delete. | If the delete is not done after `waitSeconds`, the Job holds the actor. If an operator or an interrupted `unregister` started the delete, run the same delete again by hand, then sync. |
@@ -478,7 +491,7 @@ For a template-only entry, the Job does these steps instead of steps 3 to 7:
 
 A webhook sender gives up after about 10 seconds, and the first start of an actor can take longer. A warm actor has started before the first request, so the router answers inside its park window. The actor stays running until something suspends it. If another chart suspends idle actors (the chart `substrate-idle-suspend` in kube-ai-agents does), the Job resumes a warm actor on each sync, so the actor is running after a deploy and is suspended again after its idle time.
 
-A template is immutable, so its name carries a hash of the actor fields that make the template and the snapshot location. `warm`, `templateOnly` and `egress` are not part of it. A change to the image, command, environment, resources, worker selector or probe gives a new template. A change to the egress rules does not: the policy changes in place. `make test-contract` fails if the two charts compute different names.
+A template is immutable, so its name carries a hash of the actor fields that make the template and the snapshot location. `warm`, `templateOnly` and `egress` are not part of it. A change to the image, command, environment, resources, worker selector, probe or durable directories gives a new template. A change to the egress rules does not: the policy changes in place. `make test-contract` fails if the two charts compute different names.
 
 If an actor was busy, suspend it and sync again. If an actor was held, read the reason in the log. The default values set Argo CD hook annotations, so Argo CD runs the Job on every sync. The Kubernetes TTL controller deletes a finished Job after `ttlSecondsAfterFinished` (default 86400 seconds).
 
@@ -625,7 +638,7 @@ It verifies:
 - A worker pool, and the SELinux admission policy on the worker pods. kind does not enforce SELinux, so the test verifies only the patch.
 - The registration of one actor, and a repeat run that changes nothing.
 - Resume, suspend and a restore from RustFS after the node-local snapshot is dropped. The snapshot uploads as a multipart object.
-- A template change that moves a suspended actor, and a Job that fails on a running actor.
+- A template change that moves a suspended actor and keeps its durable directory, and a Job that fails on a running actor.
 - An egress change that updates the policy in place.
 - The pods request no more than 4 CPUs, the size of a GitHub runner.
 

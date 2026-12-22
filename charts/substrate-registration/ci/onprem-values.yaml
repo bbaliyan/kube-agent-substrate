@@ -18,6 +18,9 @@ actors:
       path: /healthz
       port: 8080
     egressTrustBundle: true
+    durableDirs:
+      workspace: /workspace
+      home: /home/agent
     egress:
       - protocol: https
         hostnames: [git.example.com]

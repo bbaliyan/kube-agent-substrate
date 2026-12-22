@@ -21,8 +21,10 @@
 # actor decides what a sync does when the template of the plan differs from the template of the actor:
 #   missing    create the actor.
 #   unknown    hold it before anything else (no state, or ACTOR_STATE_UNSPECIFIED), whatever the template.
-#   suspended  move it in place. If the server refuses, read the actor again: it may be busy now. If it is still
-#              suspended, hold it: the actor keeps its template and state.
+#   suspended  prove the new template, then move the actor in place. The server proves a template: it starts a golden actor
+#              from it and takes a snapshot. If that fails, as with an image that cannot be pulled, hold the actor: it
+#              keeps working on its old template. If the server refuses the move, read the actor again: it may be busy now.
+#              If it is still suspended, hold it: the actor keeps its template and state.
 #   crashed    revert it to its latest durable snapshot, if any, then read it again and act on the new state. If the server
 #              refuses, read it again. If it is still crashed, hold it.
 #   reverting  repeat the idempotent revert to finish an interrupted request, then read the actor again.
@@ -45,6 +47,7 @@ PLAN="${PLAN:-/scripts/plan}"
 BINDINGS="${BINDINGS:-/scripts/bindings}"
 TOKEN_FILE="${TOKEN_FILE:-/var/run/ate/token}"
 WAIT_SECONDS="${WAIT_SECONDS:-900}"
+ACTOR_DATA_WAIT_SECONDS="${ACTOR_DATA_WAIT_SECONDS:-300}"
 POLL_SECONDS="${POLL_SECONDS:-5}"
 WORK="$(mktemp -d)"
 export ATE_NAMESPACE="$NS"
@@ -55,6 +58,10 @@ SETTLED=1
 TRANSIENT_TIMED_OUT=0
 SEEN_ATESPACES=" "
 LAST_ERROR=""
+GOLDEN_ERROR=""
+
+# The Job does not try again after this exit code (see podFailurePolicy in job.yaml).
+EXIT_NO_ACTOR_DATA=3
 
 log() { printf '%s\n' "$*"; }
 # --preview lets the client use the preview features that the server enables. The template
@@ -99,7 +106,7 @@ wait_until() {
     if [ "$SECONDS" -ge "$deadline" ]; then
       log "Timed out after $WAIT_SECONDS seconds: $what"
       [ -z "$LAST_ERROR" ] || log "Last error: $LAST_ERROR"
-      exit 1
+      exit "${TIMEOUT_EXIT_CODE:-1}"
     fi
     sleep "$POLL_SECONDS"
   done
@@ -155,8 +162,17 @@ ensure_atespace() {
   fi
 }
 
+# The server never builds a failed golden snapshot again. So a template whose build failed in an earlier run is made
+# again, unless an actor uses it: the cause can be gone, for example a registry that did not answer.
 ensure_template() {
-  local actor="$1" atespace="$2" template="$3"
+  local actor="$1" atespace="$2" template="$3" in_use
+  if golden_snapshot_done "$atespace" "$template" && [ -n "$GOLDEN_ERROR" ]; then
+    # A plain assignment, so a failed list stops the script instead of reading as "no actor".
+    in_use=$(templates_in_use "$atespace")
+    if grep -qxF -- "$template" <<<"$in_use"; then return 0; fi
+    log "Make template $atespace/$template again. The last build of its golden snapshot failed: $GOLDEN_ERROR"
+    delete_template "$template" "$atespace"
+  fi
   if ! fetch get actor-template "$template" -a "$atespace"; then
     log "Create template $atespace/$template"
     create actor-template -f "$ACTORS_DIR/$actor/template.yaml"
@@ -273,15 +289,13 @@ templates_in_use() {
 # The server builds the golden snapshot of a new template: it starts a golden actor, takes a
 # snapshot and tags it. An actor created from the template starts from that snapshot. The status
 # names the tag when the snapshot is ready, and holds an error message when the build failed for good.
-golden_snapshot_ready() {
-  local atespace="$1" template="$2" error
+# It returns 0 when the build ended, and sets GOLDEN_ERROR to the error of a failed build.
+golden_snapshot_done() {
+  local atespace="$1" template="$2"
+  GOLDEN_ERROR=""
   fetch get actor-template "$template" -a "$atespace" || return 1
-  error=$(jq -r '.status.goldenSnapshotStatus.errorMessage // ""' <<<"$FETCHED")
-  if [ -n "$error" ]; then
-    log "FAILED: the golden snapshot of $atespace/$template failed: $error. Delete the template with kubectl ate, and sync again."
-    exit 1
-  fi
-  [ -n "$(jq -r '.status.goldenSnapshotStatus.goldenTag.name // ""' <<<"$FETCHED")" ]
+  GOLDEN_ERROR=$(jq -r '.status.goldenSnapshotStatus.errorMessage // ""' <<<"$FETCHED")
+  [ -n "$GOLDEN_ERROR" ] || [ -n "$(jq -r '.status.goldenSnapshotStatus.goldenTag.name // ""' <<<"$FETCHED")" ]
 }
 
 # Registers the template of a template-only entry. Another client creates actors from it, and an
@@ -289,7 +303,11 @@ golden_snapshot_ready() {
 reconcile_template_only() {
   local actor="$1" atespace="$2" template="$3" in_use
   ensure_template "$actor" "$atespace" "$template"
-  wait_until "golden snapshot of template $atespace/$template" golden_snapshot_ready "$atespace" "$template"
+  wait_until "golden snapshot of template $atespace/$template" golden_snapshot_done "$atespace" "$template"
+  if [ -n "$GOLDEN_ERROR" ]; then
+    log "FAILED: the golden snapshot of $atespace/$template failed: $GOLDEN_ERROR. The next run makes the template again."
+    exit 1
+  fi
   # A plain assignment, so a failed list stops the script instead of reading as "no actor".
   in_use=$(templates_in_use "$atespace")
   delete_old_templates "$actor" "$atespace" "$template" "$in_use"
@@ -311,7 +329,6 @@ create_actor() {
 # which means that another operation holds the lease of the actor. The caller reads the actor again.
 move_actor() {
   local actor="$1" atespace="$2" template="$3" out
-  ensure_template "$actor" "$atespace" "$template"
   if out=$(ate update actor "$actor" --template "$template" -a "$atespace" 2>&1); then
     log "Moved actor $atespace/$actor to $template in place"
     return 0
@@ -450,6 +467,15 @@ reconcile_actor() {
       BUSY+=("$atespace/$actor")
       return 0
     fi
+    # The move is final: the old template goes, and an actor that cannot start from the new one is down. So prove it first.
+    ensure_template "$actor" "$atespace" "$template"
+    if ! wait_transient "golden snapshot of template $atespace/$template" golden_snapshot_done "$atespace" "$template"; then
+      GOLDEN_ERROR="the server did not build its golden snapshot in time"
+    fi
+    if [ -n "$GOLDEN_ERROR" ]; then
+      hold_actor "$actor" "$atespace" "the new template $template does not start: $GOLDEN_ERROR." "The actor keeps working on $current. Correct the values, or sync again to try the same template again."
+      return 0
+    fi
     log "Move actor $atespace/$actor from $current to $template"
     status=0
     move_actor "$actor" "$atespace" "$template" || status=$?
@@ -473,7 +499,9 @@ reconcile_actor() {
 
 reconcile() {
   local actor="$1" atespace="$2" template="$3" egress_hash="$4" mode="${5:-cold}" current state in_use
-  wait_until "ConfigMap of actor $actor holds $template and $egress_hash" actor_data_current "$actor" "$template" "$egress_hash"
+  # Without the ConfigMap there is nothing to register, for example when the values of the actor do not render.
+  WAIT_SECONDS="$ACTOR_DATA_WAIT_SECONDS" TIMEOUT_EXIT_CODE="$EXIT_NO_ACTOR_DATA" \
+    wait_until "ConfigMap of actor $actor holds $template and $egress_hash" actor_data_current "$actor" "$template" "$egress_hash"
   ensure_atespace "$atespace"
   if [ "$mode" = "template" ]; then
     reconcile_template_only "$actor" "$atespace" "$template"

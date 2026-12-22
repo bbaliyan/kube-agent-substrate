@@ -22,8 +22,11 @@ image:
   # The all-zero digest never pulls. Set the digest of the published image.
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 
-# Seconds the Job waits for ate-api-server and for the actor ConfigMaps.
+# Seconds the Job waits for ate-api-server and for each golden snapshot.
 waitSeconds: 900
+# Seconds the Job waits for the ConfigMap of an actor. It never comes when the values of the actor do not render, so
+# the Job then fails at once and makes no other try.
+actorDataWaitSeconds: 300
 
 backoffLimit: 2
 activeDeadlineSeconds: 1800

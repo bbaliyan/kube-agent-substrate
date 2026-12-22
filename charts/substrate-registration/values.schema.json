@@ -69,6 +69,7 @@
       }
     },
     "waitSeconds": { "type": "integer", "minimum": 1 },
+    "actorDataWaitSeconds": { "type": "integer", "minimum": 1 },
     "backoffLimit": { "type": "integer", "minimum": 0 },
     "activeDeadlineSeconds": { "type": "integer", "minimum": 1 },
     "ttlSecondsAfterFinished": { "type": "integer", "minimum": 0 },

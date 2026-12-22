@@ -7,7 +7,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/bin" "$work/state"/{atespaces,templates,actors,policies,access} "$work/actors/web"
+mkdir -p "$work/tmp" "$work/bin" "$work/state"/{atespaces,templates,actors,policies,access} "$work/actors/web"
 
 cat >"$work/bin/kubectl-ate" <<'STUB'
 #!/usr/bin/env bash
@@ -25,6 +25,23 @@ while [ $# -gt 0 ]; do
 done
 set -- "${args[@]}"
 missing() { echo "rpc error: code = NotFound desc = missing" >&2; exit 1; }
+aborted() { echo "rpc error: code = Aborted desc = another operation is in progress for this actor" >&2; exit 1; }
+# Actors, templates and egress policies live inside an atespace, as on the server. A file of the atespace apps has the
+# plain name, and a file of another atespace is named <atespace>.<name>. Every verb reads and writes inside -a.
+space="${atespace_arg:-apps}"
+key() { if [ "$space" = apps ]; then echo "$1"; else echo "$space.$1"; fi; }
+names_in() {
+  local f n
+  for f in "$s/$1"/*; do
+    [ -e "$f" ] || continue
+    n="${f##*/}"
+    case "$n" in
+      *.*) [ "${n%%.*}" = "$space" ] && echo "${n#*.}" || true ;;
+      *) [ "$space" = apps ] && echo "$n" || true ;;
+    esac
+  done
+}
+rec() { if [ "$space" = apps ]; then echo "$*"; else echo "$* @$space"; fi >>"$s/calls"; }
 verb="$1"; kind="$2"; name="${3:-}"
 case "$verb $kind" in
   "get atespaces")
@@ -34,56 +51,100 @@ case "$verb $kind" in
   "get atespace") [ ! -e "$s/deny-atespace" ] || { echo "rpc error: code = PermissionDenied desc = lacks can_get_atespace" >&2; exit 1; }
     [ -e "$s/atespaces/$name" ] || missing; echo '{}' ;;
   "create atespace") echo "create atespace $name" >>"$s/calls"; touch "$s/atespaces/$name" ;;
-  "get actor-template") [ -e "$s/templates/$name" ] || missing
+  "get actor-template") [ -e "$s/templates/$(key "$name")" ] || missing
     # The status of the golden snapshot: built (the default), still building, or failed for good.
     if [ -e "$s/golden-failed" ]; then echo '{"status":{"goldenSnapshotStatus":{"errorMessage":"WarmupFailed: probe timed out"}}}'
     elif [ -e "$s/golden-pending" ]; then echo '{}'
     else echo '{"status":{"goldenSnapshotStatus":{"goldenTag":{"atespace":"apps","name":"golden"}}}}'; fi ;;
-  "get actor-templates") { ls "$s/templates" || true; } | jq -R '{metadata:{name:.}}' | jq -s '{actorTemplates:.}' ;;
+  "get actor-templates")
+    [ ! -e "$s/fail-list-templates" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
+    [ ! -e "$s/malformed-template-list" ] || { echo '{"actorTemplates":[{"metadata":'; exit 0; }
+    [ ! -e "$s/empty-template-list" ] || exit 0
+    # The Job writes the list under its work directory. A directory in the way makes the write fail.
+    # The newest temporary directory of the default place is the work directory of the Job that calls.
+    if [ -e "$s/block-write" ]; then d="$(ls -dt "$(dirname "$(mktemp -u)")"/tmp.* | head -1)"; mkdir -p "$d/templates.json"; fi
+    # The uid of a template is "uid-" and its name. The server names the golden actor of a template after the uid.
+    # A long list: the file "big-template-list" holds the number of extra templates. The size goes to "list-bytes".
+    {
+      names_in templates
+      if [ -e "$s/big-template-list" ]; then for i in $(seq 1 "$(cat "$s/big-template-list")"); do echo "padding-$i-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"; done; fi
+    } | { if [ -e "$s/no-template-uid" ]; then jq -R '{metadata:{name:.}}'; else jq -R '{metadata:{name:., uid:("uid-" + .)}}'; fi; } | jq -s '{actorTemplates:.}' >"$s/list.out"
+    wc -c <"$s/list.out" | tr -d ' ' >"$s/list-bytes"; cat "$s/list.out" ;;
   "create actor-template")
     # The server forbids a snapshot location unless the client sends the preview flag.
     [ "$preview" = 1 ] || { echo "rpc error: code = InvalidArgument desc = actor_template.snapshot_config.storage_location: Forbidden" >&2; exit 1; }
     n="$(sed -n 's/^  name: //p' "$4")"
-    echo "create actor-template $n" >>"$s/calls"; touch "$s/templates/$n" ;;
+    space="$(sed -n 's/^  atespace: //p' "$4")"; space="${space:-apps}"
+    rec "create actor-template $n"; touch "$s/templates/$(key "$n")" ;;
   "delete actor-template")
     # The server answers Aborted once while it is busy with the template.
     if [ -e "$s/abort-delete" ]; then rm "$s/abort-delete"; echo "rpc error: code = Aborted desc = another operation is in progress" >&2; exit 1; fi
-    echo "delete actor-template $name" >>"$s/calls"; rm -f "$s/templates/$name" ;;
+    rec "delete actor-template $name"; rm -f "$s/templates/$(key "$name")" ;;
   "get actors")
-    for f in "$s/actors"/*; do
-      [ -e "$f" ] || continue
-      read -r t _ <"$f" || true
-      jq -n --arg n "${f##*/}" --arg t "${t:-}" '{metadata:{name:$n},actorTemplate:{name:$t}}'
+    [ ! -e "$s/fail-list-actors" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
+    [ ! -e "$s/malformed-actor-list" ] || { echo '{"actors":[{"metadata":'; exit 0; }
+    [ ! -e "$s/null-actor-list" ] || { echo null; exit 0; }
+    for n in $(names_in actors); do
+      read -r t _ <"$s/actors/$(key "$n")" || true
+      jq -n --arg n "$n" --arg t "${t:-}" '{metadata:{name:$n},actorTemplate:{name:$t}}'
     done | jq -s '{actors:.}' ;;
-  "get actor") [ -e "$s/actors/$name" ] || missing
-    read -r t st <"$s/actors/$name"
+  "get actor") [ -e "$s/actors/$(key "$name")" ] || missing
+    [ ! -e "$s/fail-get-actor" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
+    read -r t st <"$s/actors/$(key "$name")"
+    # A delete that finishes after a few reads: the actor is gone on the read that counts down to 0.
+    if [ "$st" = ACTOR_STATE_DELETING ] && [ -e "$s/deleting-gone-after" ]; then
+      n=$(cat "$s/deleting-gone-after")
+      if [ "$n" -le 1 ]; then rm -f "$s/deleting-gone-after" "$s/actors/$(key "$name")"; missing; fi
+      echo $((n - 1)) >"$s/deleting-gone-after"
+    fi
     jq -n --arg t "$t" --arg st "$st" '{actorTemplate:{name:$t},status:{state:$st}}' ;;
   "create actor")
-    echo "create actor $name $5" >>"$s/calls"; echo "$5 ACTOR_STATE_SUSPENDED" >"$s/actors/$name" ;;
+    rec "create actor $name $5"; echo "$5 ACTOR_STATE_SUSPENDED" >"$s/actors/$(key "$name")" ;;
   "update actor")
-    echo "update actor $name $5" >>"$s/calls"
+    rec "update actor $name $5"
+    [ -e "$s/actors/$(key "$name")" ] || missing
+    [ ! -e "$s/abort-update" ] || aborted
+    if [ -e "$s/abort-update-once" ]; then rm "$s/abort-update-once"; aborted; fi
+    # The actor starts to run between the read of the Job and its update: the server refuses, and the actor runs.
+    if [ -e "$s/refuse-update-and-run" ]; then read -r t _ <"$s/actors/$(key "$name")"; echo "$t ACTOR_STATE_RUNNING" >"$s/actors/$(key "$name")"; echo "rpc error: code = FailedPrecondition desc = actor is not suspended" >&2; exit 1; fi
     if [ -e "$s/refuse-update" ]; then echo "rpc error: code = FailedPrecondition desc = snapshot location differs" >&2; exit 1; fi
-    read -r _ st <"$s/actors/$name"; echo "$5 $st" >"$s/actors/$name" ;;
+    if [ -e "$s/fail-update" ]; then echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; fi
+    read -r _ st <"$s/actors/$(key "$name")"; echo "$5 $st" >"$s/actors/$(key "$name")" ;;
   "revert actor")
-    echo "revert actor $name" >>"$s/calls"
-    if [ -e "$s/refuse-revert" ]; then echo "rpc error: code = FailedPrecondition desc = no snapshot to revert to" >&2; exit 1; fi
+    rec "revert actor $name"
+    [ -e "$s/actors/$(key "$name")" ] || missing
+    [ ! -e "$s/abort-revert" ] || aborted
+    if [ -e "$s/abort-revert-once" ]; then rm "$s/abort-revert-once"; aborted; fi
+    # Another client reverts the actor first: the server refuses, and the actor is suspended.
+    if [ -e "$s/refuse-revert-and-suspend" ]; then read -r t _ <"$s/actors/$(key "$name")"; echo "$t ACTOR_STATE_SUSPENDED" >"$s/actors/$(key "$name")"; echo "rpc error: code = FailedPrecondition desc = actor is not crashed" >&2; exit 1; fi
+    if [ -e "$s/refuse-revert" ]; then echo "rpc error: code = FailedPrecondition desc = revert refused" >&2; exit 1; fi
     if [ -e "$s/fail-revert" ]; then echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; fi
-    read -r t _ <"$s/actors/$name"; echo "$t ACTOR_STATE_SUSPENDED" >"$s/actors/$name" ;;
+    read -r t st <"$s/actors/$(key "$name")"
+    # The revert is idempotent: a call on a reverting actor finishes it. A first call can stop at REVERTING.
+    if [ -e "$s/revert-async" ] && [ "$st" != ACTOR_STATE_REVERTING ]; then echo "$t ACTOR_STATE_REVERTING" >"$s/actors/$(key "$name")"
+    else echo "$t ACTOR_STATE_SUSPENDED" >"$s/actors/$(key "$name")"; fi ;;
   "resume actor")
-    echo "resume actor $name" >>"$s/calls"
-    read -r t _ <"$s/actors/$name"; echo "$t ACTOR_STATE_RUNNING" >"$s/actors/$name" ;;
+    rec "resume actor $name"
+    [ -e "$s/actors/$(key "$name")" ] || missing
+    read -r t _ <"$s/actors/$(key "$name")"; echo "$t ACTOR_STATE_RUNNING" >"$s/actors/$(key "$name")" ;;
   "delete actor") [ ! -e "$s/fail-delete" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
-    [ -e "$s/actors/$name" ] || missing
-    echo "delete actor $name" >>"$s/calls"; rm -f "$s/actors/$name" "$s/policies/$name" ;;
+    [ -e "$s/actors/$(key "$name")" ] || missing
+    rec "delete actor $name"; rm -f "$s/actors/$(key "$name")" "$s/policies/$(key "$name")" ;;
   "delete atespace") [ -e "$s/atespaces/$name" ] || missing
-    # An atespace with an actor or a template is not empty. The server answers FailedPrecondition.
-    if [ -n "$(ls -A "$s/actors" "$s/templates" | grep -v ':$' || true)" ]; then echo "rpc error: code = FailedPrecondition desc = atespace is not empty" >&2; exit 1; fi
+    # An atespace with an actor or a template of its own is not empty. The server answers FailedPrecondition.
+    space="$name"
+    if [ -n "$(names_in actors)$(names_in templates)" ]; then echo "rpc error: code = FailedPrecondition desc = atespace is not empty" >&2; exit 1; fi
     echo "delete atespace $name" >>"$s/calls"; rm -f "$s/atespaces/$name" "$s/access/$name" ;;
-  "get egress-policy") [ -e "$s/policies/$name" ] && jq '{metadata:{uid:"u1",version:"3"},rules:.rules}' "$s/policies/$name" || true ;;
-  "create egress-policy") echo "create egress-policy $name" >>"$s/calls"; cp "$5" "$s/policies/$name" ;;
+  "get egress-policy")
+    [ ! -e "$s/fail-policy-read" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
+    # A missing policy is an empty result with exit code 0, or NotFound with exit code 1. The client may do either.
+    if [ ! -e "$s/policies/$(key "$name")" ]; then [ ! -e "$s/policy-notfound" ] || missing; exit 0; fi
+    jq '{metadata:{uid:"u1",version:"3"},rules:.rules}' "$s/policies/$(key "$name")" ;;
+  "create egress-policy") rec "create egress-policy $name"; cp "$5" "$s/policies/$(key "$name")" ;;
   "update egress-policy")
     jq -e '.metadata.uid == "u1" and .metadata.version == "3"' "$5" >/dev/null
-    echo "update egress-policy $name" >>"$s/calls"; cp "$5" "$s/policies/$name" ;;
+    rec "update egress-policy $name"; cp "$5" "$s/policies/$(key "$name")" ;;
+  "delete egress-policy") rec "delete egress-policy $name"; rm -f "$s/policies/$(key "$name")" ;;
   "get access-policy")
     [ ! -e "$s/fail-policy-get" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
     # A missing policy is an empty result with exit code 0, as the real client answers.
@@ -107,7 +168,6 @@ case "$verb $kind" in
       echo "rpc error: code = Aborted desc = AccessPolicy version conflict" >&2; exit 1
     fi
     cp "$4" "$s/access/$atespace_arg" ;;
-  "delete egress-policy") echo "delete egress-policy $name" >>"$s/calls"; rm -f "$s/policies/$name" ;;
   *) echo "stub: unexpected $*" >&2; exit 2 ;;
 esac
 STUB
@@ -115,13 +175,13 @@ chmod +x "$work/bin/"*
 
 run() {
   : >"$work/state/calls"
-  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="$work/plan" BINDINGS="$work/bindings" \
-    POLL_SECONDS=0 WAIT_SECONDS=1 bash "$here/../files/register.sh" >"$work/out" 2>&1
+  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="${plan_file:-$work/plan}" BINDINGS="$work/bindings" TMPDIR="$work/tmp" \
+    POLL_SECONDS=0 WAIT_SECONDS="${wait_seconds:-1}" bash "$here/../files/register.sh" >"$work/out" 2>&1
 }
 
 run_unregister() {
   : >"$work/state/calls"
-  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="$work/plan" BINDINGS="$work/bindings"     POLL_SECONDS=0 WAIT_SECONDS=1 bash "$here/../files/register.sh" unregister >"$work/out" 2>&1
+  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="${plan_file:-$work/plan}" BINDINGS="$work/bindings" TMPDIR="$work/tmp" POLL_SECONDS=0 WAIT_SECONDS=1 bash "$here/../files/register.sh" unregister >"$work/out" 2>&1
 }
 
 pass() { run || { cat "$work/out"; echo "FAIL: $1 (the script failed)" >&2; exit 1; }; }
@@ -135,6 +195,21 @@ expect_calls() {
     exit 1
   fi
   echo "ok: $2"
+}
+
+# Assertions on the log. Each one fails the suite itself: a bare "! grep" and a "grep && grep" do not stop "set -e".
+must_match() { grep -q -- "$1" "$work/out" || { echo "FAIL: $2 (the log lacks: $1)" >&2; cat "$work/out" >&2; exit 1; }; }
+must_not_match() { if grep -q -- "$1" "$work/out"; then echo "FAIL: $2 (the log has: $1)" >&2; cat "$work/out" >&2; exit 1; fi; }
+
+# A run that must fail and leave the actor, its template and its egress policy as they were.
+# $1 is the expected message, $2 the name of the check, $3 the actor file before the run.
+expect_refusal() {
+  local before
+  before="$(cat "$work/state/actors/web")"
+  if run; then echo "FAIL: $2 (the Job succeeded)" >&2; cat "$work/out" >&2; exit 1; fi
+  grep -q -- "$1" "$work/out" || { echo "FAIL: $2 (no actionable message: $1)" >&2; cat "$work/out" >&2; exit 1; }
+  [ "$(cat "$work/state/actors/web")" = "$before" ] || { echo "FAIL: $2 (the actor changed)" >&2; exit 1; }
+  if grep -q '^delete actor \|^create actor ' "$work/state/calls"; then echo "FAIL: $2 (the actor was deleted or created)" >&2; cat "$work/state/calls" >&2; exit 1; fi
 }
 
 # Sets what the ConfigMap holds: a template version and the host in the egress rule.
@@ -182,17 +257,33 @@ delete actor-template web-$t1
 pass "rerun after swap"
 expect_calls "" "a rerun after the swap changes nothing"
 
+# The server refuses the in-place update: the actor, its template and its state stay, and the Job fails.
 configure "$t1" two
 touch "$work/state/refuse-update"
-pass "refused update"
+expect_refusal "refused the in-place update" "refused update"
+grep -q "FAILED: the sync left these actors as they are" "$work/out"
 expect_calls "create actor-template web-$t1
 update actor web web-$t1
-delete actor web
-create actor web web-$t1
-create egress-policy web
-delete actor-template web-$t2
-" "a suspended actor is recreated when the server refuses the in-place update"
+" "a refused in-place update deletes and recreates nothing"
+[ -e "$work/state/templates/web-$t2" ] || { echo "FAIL: the template of the actor was deleted" >&2; exit 1; }
+grep -q "kubectl ate get actor web -a apps" "$work/out"
+must_not_match "kubectl ate delete" "a refusal must not advise a delete"
+echo "ok: the refusal names a read-only command and gives no delete command"
+expect_refusal "refused the in-place update" "refused update, second run"
+expect_calls "update actor web web-$t1
+" "a retry after a refused update repeats only the update"
 rm "$work/state/refuse-update"
+
+# Any other error on the update fails the Job and keeps the actor.
+touch "$work/state/fail-update"
+expect_refusal "control plane busy" "failed update"
+expect_calls "update actor web web-$t1
+" "an update that fails for another reason deletes and recreates nothing"
+rm "$work/state/fail-update"
+pass "update after refusal"
+expect_calls "update actor web web-$t1
+delete actor-template web-$t2
+" "after the refusal ends, the update moves the actor and only then the old template goes"
 
 configure "$t2" two
 echo "web-$t1 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
@@ -208,25 +299,27 @@ pass "crashed, template current"
 expect_calls "revert actor web
 " "a crashed actor with the current template is reverted and keeps its identity"
 
+# The server refuses the revert: the crashed actor stays as it is, and the Job fails.
+configure "$t2" two
 touch "$work/state/refuse-revert"
 echo "web-$t2 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
-pass "crashed, no snapshot"
+expect_refusal "refused to revert" "crashed, revert refused"
 expect_calls "revert actor web
-delete actor web
-create actor web web-$t2
-create egress-policy web
-" "a crashed actor that cannot be reverted is deleted and created again"
+" "a crashed actor that cannot be reverted is left alone"
+grep -q "kubectl ate get actor web -a apps" "$work/out"
+must_not_match "kubectl ate delete" "a refusal must not advise a delete"
+echo "ok: the refusal names a read-only command and gives no delete command"
+expect_refusal "refused to revert" "crashed, revert refused, second run"
+expect_calls "revert actor web
+" "a retry repeats only the revert"
 
 configure "$t1" two
 echo "web-$t2 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
-pass "crashed, no snapshot, old template"
+touch "$work/state/templates/web-$t2"
+expect_refusal "refused to revert" "crashed, revert refused, old template"
 expect_calls "revert actor web
-create actor-template web-$t1
-delete actor web
-create actor web web-$t1
-create egress-policy web
-delete actor-template web-$t2
-" "a crashed actor with an old template that cannot be reverted is deleted and created again"
+" "a crashed actor with an old template that cannot be reverted keeps its template"
+[ -e "$work/state/templates/web-$t2" ] || { echo "FAIL: the template of the crashed actor was deleted" >&2; exit 1; }
 rm "$work/state/refuse-revert"
 
 touch "$work/state/fail-revert"
@@ -236,14 +329,169 @@ expect_calls "revert actor web
 " "a revert that fails for another reason fails the Job and deletes nothing"
 rm "$work/state/fail-revert"
 
+# An actor in deleting is not deleted again. The Job waits, with a limit, until the delete is done.
 configure "$t2" two
-rm -f "$work/state/templates"/* && touch "$work/state/templates/web-$t2"
+rm -f "$work/state/templates"/* "$work/state/policies"/* && touch "$work/state/templates/web-$t2"
 echo "web-$t2 ACTOR_STATE_DELETING" >"$work/state/actors/web"
-pass "deleting"
-expect_calls "delete actor web
-create actor web web-$t2
+expect_refusal "still deleting" "deleting, stuck"
+expect_calls "" "an actor that stays in deleting fails the Job and receives no delete"
+echo 3 >"$work/state/deleting-gone-after"
+pass "deleting, finishes"
+expect_calls "create actor web web-$t2
 create egress-policy web
-" "an actor stuck in deleting gets its delete again"
+" "an actor that finishes deleting is created again, and the Job sent no delete"
+pass "deleting, rerun"
+expect_calls "" "a rerun after the delete changes nothing"
+
+# A state that the script does not know: the Job leaves the actor and fails with the state.
+configure "$t1" two
+echo "web-$t2 ACTOR_STATE_UNSPECIFIED" >"$work/state/actors/web"
+expect_refusal "state is unknown" "unknown state"
+expect_calls "" "an actor in an unknown state with another template is left alone"
+echo "web-$t2 " >"$work/state/actors/web"
+expect_refusal "state is unknown" "empty state"
+expect_calls "" "an actor with no state with another template is left alone"
+
+# A state that this release does not know is held, with the current template and with an old one.
+configure "$t2" three
+echo "web-$t2 ACTOR_STATE_FROM_A_NEWER_SERVER" >"$work/state/actors/web"
+touch "$work/state/templates/web-$t1"
+expect_refusal "state is unknown" "new state, current template"
+expect_calls "" "an actor in a state that the Job does not know is held with the current template"
+configure "$t1" two
+expect_refusal "state is unknown" "new state, old template"
+expect_calls "" "an actor in a state that the Job does not know is held with an old template"
+rm -f "$work/state/templates/web-$t1"
+
+# An actor with no known state is held before the Job looks at the drift: no egress update, no cleanup.
+configure "$t2" three
+echo "web-$t2 ACTOR_STATE_UNSPECIFIED" >"$work/state/actors/web"
+touch "$work/state/templates/web-$t1"
+expect_refusal "state is unknown" "unknown state, current template"
+expect_calls "" "an actor in an unknown state with the current template gets no egress update and no cleanup"
+echo "web-$t2 " >"$work/state/actors/web"
+expect_refusal "state is unknown" "empty state, current template"
+expect_calls "" "an actor with no state with the current template gets no egress update and no cleanup"
+rm -f "$work/state/templates/web-$t1"
+
+# The actor starts to run between the read and the update. The server refuses, and the Job re-reads: the actor is busy.
+configure "$t1" two
+echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+touch "$work/state/refuse-update-and-run"
+if run; then echo "FAIL: a busy actor after a refused update did not fail the Job" >&2; exit 1; fi
+grep -q "FAILED: busy actors" "$work/out"
+must_not_match "kubectl ate delete" "a refusal must not advise a delete"
+expect_calls "create actor-template web-$t1
+update actor web web-$t1
+" "an update that is refused because the actor started is reported as busy, not as a refusal to discard"
+[ "$(awk '{print $1, $2}' "$work/state/actors/web")" = "web-$t2 ACTOR_STATE_RUNNING" ] || { echo "FAIL: the busy actor changed" >&2; exit 1; }
+rm "$work/state/refuse-update-and-run"
+
+# Another client reverts the actor first. The server refuses, and the Job re-reads: the actor is suspended.
+rm -f "$work/state/templates"/*; touch "$work/state/templates/web-$t2"
+configure "$t2" two
+echo "web-$t2 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
+touch "$work/state/refuse-revert-and-suspend"
+pass "revert race, current template"
+expect_calls "revert actor web
+" "a revert that another client did first needs nothing more when the template is current"
+configure "$t1" two
+echo "web-$t2 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
+rm -f "$work/state/templates"/*; touch "$work/state/templates/web-$t2"
+pass "revert race, old template"
+expect_calls "revert actor web
+create actor-template web-$t1
+update actor web web-$t1
+delete actor-template web-$t2
+" "a revert that another client did first lets the Job move the actor to the new template"
+rm "$work/state/refuse-revert-and-suspend"
+
+# An earlier revert request stopped at REVERTING. Waiting never finishes it: the Job calls the idempotent revert again.
+configure "$t2" two
+rm -f "$work/state/templates"/*; touch "$work/state/templates/web-$t2"
+echo "web-$t2 ACTOR_STATE_REVERTING" >"$work/state/actors/web"
+pass "reverting, current template"
+expect_calls "revert actor web
+" "an actor left in reverting is reverted again, and nothing else happens when its template is current"
+configure "$t1" two
+rm -f "$work/state/templates"/*; touch "$work/state/templates/web-$t2"
+echo "web-$t2 ACTOR_STATE_REVERTING" >"$work/state/actors/web"
+pass "reverting, old template"
+expect_calls "revert actor web
+create actor-template web-$t1
+update actor web web-$t1
+delete actor-template web-$t2
+" "an actor left in reverting is reverted again and then moved to the new template"
+touch "$work/state/refuse-revert"
+echo "web-$t1 ACTOR_STATE_REVERTING" >"$work/state/actors/web"
+expect_refusal "still reverting" "reverting, refused"
+expect_calls "revert actor web
+" "a revert that the server refuses on a reverting actor holds it, with no other call"
+rm "$work/state/refuse-revert"
+# A first revert call can stop at REVERTING. The second call finishes it.
+touch "$work/state/revert-async"
+configure "$t1" two
+rm -f "$work/state/templates"/*; touch "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
+pass "async revert, current template"
+expect_calls "revert actor web
+revert actor web
+" "a crashed actor whose revert stops at reverting is reverted again"
+rm "$work/state/revert-async"
+
+# The server answers Aborted when another operation holds the lease of the actor. The Job reads again and tries
+# again, within a limit. It deletes nothing.
+touch "$work/state/abort-revert-once"
+echo "web-$t1 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
+pass "revert aborted once"
+expect_calls "revert actor web
+revert actor web
+" "a revert that the server aborts once is tried again"
+touch "$work/state/abort-revert"
+echo "web-$t1 ACTOR_STATE_CRASHED" >"$work/state/actors/web"
+expect_refusal "stayed busy" "revert aborted for good"
+expect_calls "revert actor web
+revert actor web
+revert actor web
+revert actor web
+revert actor web
+" "a revert that the server keeps aborting is tried 5 times and then held"
+rm "$work/state/abort-revert"
+configure "$t2" two
+echo "web-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+touch "$work/state/abort-update-once"
+pass "update aborted once"
+expect_calls "create actor-template web-$t2
+update actor web web-$t2
+update actor web web-$t2
+delete actor-template web-$t1
+" "an update that the server aborts once is tried again"
+configure "$t1" two
+echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+touch "$work/state/abort-update"
+expect_refusal "stayed busy" "update aborted for good"
+expect_calls "create actor-template web-$t1
+update actor web web-$t1
+update actor web web-$t1
+update actor web web-$t1
+update actor web web-$t1
+update actor web web-$t1
+" "an update that the server keeps aborting is tried 5 times and then held"
+rm "$work/state/abort-update"
+rm -f "$work/state/templates/web-$t1"
+
+# Another client's actor uses an older template that matches the pattern of this actor: it stays.
+configure "$t2" two
+echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/session-1"
+touch "$work/state/templates/web-$t1"
+pass "older template in use"
+expect_calls "" "an older template that another actor uses is not deleted by a normal sync"
+grep -q "Keep old template apps/web-$t1" "$work/out"
+rm "$work/state/actors/session-1"
+pass "older template free"
+expect_calls "delete actor-template web-$t1
+" "an older template that no actor uses is deleted"
 
 configure "$t1" two
 rm "$work/actors/web/template-name"
@@ -251,6 +499,7 @@ if run; then
   echo "FAIL: the script ran on a ConfigMap that is not current" >&2
   exit 1
 fi
+expect_calls "" "a ConfigMap that is not current changes nothing"
 echo "ok: the script refuses a ConfigMap that does not hold the planned template"
 
 # A warm actor is resumed when it is suspended, and left alone when it runs.
@@ -470,7 +719,8 @@ expect_calls "" "a repeat with the atespace gone succeeds"
 # PermissionDenied on the atespace read means not available: the hook logs once, then times out with the error.
 touch "$work/state/deny-atespace" "$work/state/atespaces/apps"
 if run_unregister; then echo "FAIL: a denied atespace read did not fail the hook" >&2; exit 1; fi
-grep -q "Waiting up to" "$work/out" && grep -q "Last error: .*PermissionDenied" "$work/out"
+must_match "Waiting up to" "a stuck hook logs the wait"
+must_match "Last error: .*PermissionDenied" "a stuck hook logs the last error"
 echo "ok: a stuck hook logs the wait and the last error"
 rm "$work/state/deny-global" "$work/state/deny-atespace"
 
@@ -483,3 +733,342 @@ run_unregister || { cat "$work/out"; echo "FAIL: unregister of a template-only e
 expect_calls "delete actor-template web-$t1
 delete atespace apps
 " "unregister of a template-only entry deletes its template and the empty atespace, and no actor"
+
+# Two agents share an atespace. Each has its own plan, as each release has its own ConfigMap.
+# Syncs repeat, and the unregister of one agent leaves the other agent as it was.
+agent() {
+  local name="$1" template="$2" host="$3"
+  mkdir -p "$work/actors/$name"
+  printf '%s apps %s-%s egress-%s\n' "$name" "$name" "$template" "$host" >"$work/plan-$name"
+  printf '%s-%s' "$name" "$template" >"$work/actors/$name/template-name"
+  printf 'egress-%s' "$host" >"$work/actors/$name/egress-hash"
+  printf 'metadata:\n  atespace: apps\n  name: %s-%s\n' "$name" "$template" >"$work/actors/$name/template.yaml"
+  printf '{"metadata":{"atespace":"apps","name":"default"},"rules":[{"https":{"hostnames":["%s"]}}]}' "$host" >"$work/actors/$name/egress-policy.json"
+}
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/* "$work/actors/web2"
+: >"$work/bindings"
+agent web "$t1" one
+agent web2 "$t1" one
+plan_file="$work/plan-web" pass "agent web"
+plan_file="$work/plan-web2" pass "agent web2"
+expect_calls "create actor-template web2-$t1
+create actor web2 web2-$t1
+create egress-policy web2
+" "the second agent registers its own template, actor and egress policy next to the first"
+plan_file="$work/plan-web" pass "agent web, repeat"
+expect_calls "" "a repeated sync of the first agent changes nothing"
+plan_file="$work/plan-web2" pass "agent web2, repeat"
+expect_calls "" "a repeated sync of the second agent changes nothing"
+
+# The plans agree with what each agent created: template, egress hash and the policy on the server.
+for agent_name in web web2; do
+  read -r got_template _ <"$work/state/actors/$agent_name"
+  [ "$got_template" = "$agent_name-$t1" ] || { echo "FAIL: $agent_name uses $got_template, the plan says $agent_name-$t1" >&2; exit 1; }
+  [ "$(cat "$work/actors/$agent_name/template-name")" = "$got_template" ] || { echo "FAIL: the ConfigMap of $agent_name differs from the actor" >&2; exit 1; }
+  jq -e '.rules[0].https.hostnames == ["one"]' "$work/state/policies/$agent_name" >/dev/null || { echo "FAIL: the egress policy of $agent_name differs from its egress hash input" >&2; exit 1; }
+done
+echo "ok: the actor and the plan of each agent agree on template and egress policy"
+
+# Removing one agent: its actor and template go, and the other agent and the shared atespace stay.
+plan_file="$work/plan-web" run_unregister || { cat "$work/out"; echo "FAIL: unregister of one agent failed" >&2; exit 1; }
+expect_calls "delete actor web
+delete actor-template web-$t1
+" "unregister deletes only the named agent"
+[ -e "$work/state/actors/web2" ] && [ -e "$work/state/templates/web2-$t1" ] && [ -e "$work/state/policies/web2" ] && [ -e "$work/state/atespaces/apps" ] || { echo "FAIL: unregister of web touched web2 or the shared atespace" >&2; exit 1; }
+grep -q "Atespace apps is not empty" "$work/out"
+echo "ok: the other agent and the shared atespace are unchanged"
+plan_file="$work/plan-web2" pass "agent web2, after removal of web"
+expect_calls "" "the other agent syncs with no change after the removal"
+plan_file="$work/plan-web" run_unregister || { cat "$work/out"; echo "FAIL: repeat of unregister failed" >&2; exit 1; }
+expect_calls "" "a repeat of the unregister of the removed agent changes nothing"
+
+# The egress policy: a missing policy is created, and a failed read fails the Job. It never reads as success.
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
+: >"$work/bindings"
+configure "$t1" two
+pass "egress read, setup"
+touch "$work/state/fail-policy-read"
+configure "$t1" three
+if run; then echo "FAIL: a failed read of the egress policy did not fail the Job" >&2; exit 1; fi
+grep -q "control plane busy" "$work/out"
+expect_calls "" "a failed read of the egress policy fails the Job and changes nothing"
+rm "$work/actors/web/egress-policy.json"
+if run; then echo "FAIL: a failed read of the egress policy did not fail the Job when no rules are planned" >&2; exit 1; fi
+expect_calls "" "a failed read fails the Job when no rules are planned, and the policy stays"
+rm "$work/state/fail-policy-read"
+configure "$t1" two
+rm "$work/state/policies/web"
+touch "$work/state/policy-notfound"
+pass "egress missing, NotFound"
+expect_calls "create egress-policy web
+" "a missing policy that the server answers with NotFound is created"
+rm "$work/state/policies/web" "$work/actors/web/egress-policy.json"
+pass "egress missing, no rules planned"
+expect_calls "" "a missing policy with no rules planned needs nothing"
+rm "$work/state/policy-notfound"
+
+# A list that fails stops the sync before it deletes a template.
+configure "$t2" two
+rm -f "$work/state/templates"/* "$work/state/policies"/*
+echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+touch "$work/state/templates/web-$t1" "$work/state/templates/web-$t2" "$work/state/fail-list-actors"
+if run; then echo "FAIL: a failed list of actors did not fail the sync" >&2; exit 1; fi
+expect_calls "create egress-policy web
+" "a failed list of actors stops the sync before any template delete"
+[ -e "$work/state/templates/web-$t1" ] || { echo "FAIL: a template was deleted on a failed list" >&2; exit 1; }
+rm "$work/state/fail-list-actors"
+touch "$work/state/fail-list-templates"
+if run; then echo "FAIL: a failed list of templates did not fail the sync" >&2; exit 1; fi
+expect_calls "" "a failed list of templates stops the sync before any template delete"
+rm "$work/state/fail-list-templates"
+
+# The check for a template in use reads the atespace of the entry. An actor of another atespace is not seen. That is
+# a limit: the Job holds roles in its own atespaces only, so it cannot list the others.
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/other.session-1"
+pass "actor in another atespace"
+expect_calls "delete actor-template web-$t1
+" "the in-use check reads one atespace: an actor of another atespace does not keep a template"
+rm "$work/state/actors/other.session-1"
+
+# Unregister: it takes a fresh list of the actors after its own delete, and it keeps a template that an actor uses.
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
+printf 'web apps web-%s egress-two template\n' "$t1" >"$work/plan"
+touch "$work/state/atespaces/apps" "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/session-1"
+run_unregister || { cat "$work/out"; echo "FAIL: unregister of a template that another client uses failed" >&2; exit 1; }
+expect_calls "" "unregister keeps a template that an actor of another client uses, and the atespace"
+grep -q "Keep old template apps/web-$t1" "$work/out"
+rm "$work/state/actors/session-1"
+run_unregister || { cat "$work/out"; echo "FAIL: unregister of a free template failed" >&2; exit 1; }
+expect_calls "delete actor-template web-$t1
+delete atespace apps
+" "unregister deletes the template once no actor uses it"
+
+printf 'web apps web-%s egress-two\n' "$t1" >"$work/plan"
+touch "$work/state/atespaces/apps" "$work/state/actors/web" "$work/state/templates/web-$t1" "$work/state/fail-list-actors"
+if run_unregister; then echo "FAIL: a failed list of actors did not fail unregister" >&2; exit 1; fi
+expect_calls "delete actor web
+" "a failed list of actors fails unregister before it deletes a template"
+[ -e "$work/state/templates/web-$t1" ] || { echo "FAIL: unregister deleted a template on a failed list" >&2; exit 1; }
+rm "$work/state/fail-list-actors"
+touch "$work/state/actors/web" "$work/state/fail-list-templates"
+if run_unregister; then echo "FAIL: a failed list of templates did not fail unregister" >&2; exit 1; fi
+expect_calls "delete actor web
+" "a failed list of templates fails unregister before it deletes a template"
+rm "$work/state/fail-list-templates"
+run_unregister || { cat "$work/out"; echo "FAIL: the retry of unregister failed" >&2; exit 1; }
+expect_calls "delete actor-template web-$t1
+delete atespace apps
+" "the retry of unregister finishes the removal"
+
+# An actor of another client has the name of the entry and uses its template. The hook never deletes that actor,
+# because a template-only entry has none. So it keeps the template, and does not skip an actor by its name.
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
+printf 'web apps web-%s egress-two template\n' "$t1" >"$work/plan"
+touch "$work/state/atespaces/apps" "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+run_unregister || { cat "$work/out"; echo "FAIL: unregister of a template-only entry with a same-name actor failed" >&2; exit 1; }
+expect_calls "" "unregister of a template-only entry keeps the template of a surviving actor that has the name of the entry"
+[ -e "$work/state/actors/web" ] || { echo "FAIL: unregister deleted the actor of another client" >&2; exit 1; }
+
+# Two agents with long names share the first 52 characters, so their templates match the same pattern.
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
+agent_a="${long}1"
+agent_b="${long}2"
+tmpl_a="${agent_a:0:52}-1111111111"
+tmpl_b="${agent_b:0:52}-2222222222"
+agent_raw() {
+  local name="$1" template="$2"
+  mkdir -p "$work/actors/$name"
+  printf '%s apps %s egress-one\n' "$name" "$template" >"$work/plan-$name"
+  printf '%s' "$template" >"$work/actors/$name/template-name"
+  printf 'egress-one' >"$work/actors/$name/egress-hash"
+  printf 'metadata:\n  atespace: apps\n  name: %s\n' "$template" >"$work/actors/$name/template.yaml"
+  printf '{"metadata":{"atespace":"apps","name":"default"},"rules":[{"https":{"hostnames":["one"]}}]}' >"$work/actors/$name/egress-policy.json"
+}
+agent_raw "$agent_a" "$tmpl_a"
+agent_raw "$agent_b" "$tmpl_b"
+plan_file="$work/plan-$agent_a" pass "long agent a"
+plan_file="$work/plan-$agent_b" pass "long agent b"
+expect_calls "create actor-template $tmpl_b
+create actor $agent_b $tmpl_b
+create egress-policy $agent_b
+" "the sync of the second agent leaves the template of the first, which has the same prefix"
+plan_file="$work/plan-$agent_a" pass "long agent a, repeat"
+expect_calls "" "the repeat of the first agent leaves the template of the second"
+plan_file="$work/plan-$agent_a" run_unregister || { cat "$work/out"; echo "FAIL: unregister of a long-named agent failed" >&2; exit 1; }
+expect_calls "delete actor $agent_a
+delete actor-template $tmpl_a
+" "unregister of the first agent leaves the template and the actor of the second"
+[ -e "$work/state/templates/$tmpl_b" ] && [ -e "$work/state/actors/$agent_b" ] || { echo "FAIL: unregister touched the agent with the same prefix" >&2; exit 1; }
+
+# Several actors wait on a deleting actor: the first timeout holds it, the later waits do not add to the time,
+# and the other actors and the bindings still go on.
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
+touch "$work/state/atespaces/apps"
+agent web "$t1" one
+agent web2 "$t1" one
+agent web3 "$t1" one
+cat "$work/plan-web" "$work/plan-web2" "$work/plan-web3" >"$work/plan"
+touch "$work/state/templates/web-$t1" "$work/state/templates/web2-$t1"
+echo "web-$t1 ACTOR_STATE_DELETING" >"$work/state/actors/web"
+echo "web2-$t1 ACTOR_STATE_DELETING" >"$work/state/actors/web2"
+printf 'ops editor %s\n' "$member" >"$work/bindings"
+start=$SECONDS
+if wait_seconds=2 run; then echo "FAIL: stuck actors did not fail the Job" >&2; exit 1; fi
+[ $((SECONDS - start)) -le 4 ] || { echo "FAIL: the waits added up to $((SECONDS - start)) seconds" >&2; exit 1; }
+[ "$(grep -c "Waiting up to" "$work/out")" = 1 ] || { echo "FAIL: each stuck actor waited the full time" >&2; cat "$work/out" >&2; exit 1; }
+[ "$(grep -c "still deleting" "$work/out")" -ge 2 ]
+must_match "apps/web: " "the first stuck actor is named"
+must_match "apps/web2: " "the second stuck actor is named"
+expect_calls "create actor-template web3-$t1
+create actor web3 web3-$t1
+create egress-policy web3
+create atespace ops
+create access-policy ops
+" "stuck actors are held, and the other actor and the binding are still reconciled"
+[ -e "$work/state/actors/web" ] && [ -e "$work/state/actors/web2" ] || { echo "FAIL: a stuck actor was deleted" >&2; exit 1; }
+
+# The server runs a golden actor for each template, in the atespace of the template, and names it after the uid of
+# the template. It is no user of the template, so a failed or running build does not keep an older template. An
+# ordinary actor of the same template is a user. The Job ignores a reference only when the actor name is the uid.
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
+: >"$work/bindings"
+configure "$t2" two
+touch "$work/state/templates/web-$t1"
+echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+pass "golden setup"
+touch "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_CRASHED" >"$work/state/actors/uid-web-$t1"
+pass "golden actor, failed build"
+expect_calls "delete actor-template web-$t1
+" "the golden actor of a failed build does not keep its template"
+touch "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/uid-web-$t1"
+pass "golden actor, build in progress"
+expect_calls "delete actor-template web-$t1
+" "the golden actor of a build in progress does not keep its template"
+touch "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/uid-web-$t1"
+echo "web-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/session-1"
+pass "golden actor and a user"
+expect_calls "" "an ordinary actor of the same template still keeps it, next to the golden actor"
+grep -q "Keep old template apps/web-$t1" "$work/out"
+rm "$work/state/actors/session-1"
+echo "web-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/uid-web-$t2"
+pass "actor named after another template"
+expect_calls "" "an actor named after the uid of another template is a user"
+rm "$work/state/actors/uid-web-$t2"
+touch "$work/state/no-template-uid"
+pass "template without uid"
+expect_calls "" "a template list with no uid keeps the template: the Job cannot tell the golden actor from a user"
+rm "$work/state/no-template-uid"
+printf 'web apps web-%s egress-two template\n' "$t1" >"$work/plan"
+rm -f "$work/state/actors/web"
+run_unregister || { cat "$work/out"; echo "FAIL: unregister with a golden actor failed" >&2; exit 1; }
+expect_calls "delete actor-template web-$t1
+" "unregister deletes the template that only a golden actor references"
+rm -f "$work/state/actors/uid-web-$t1"
+
+# Two atespaces: every verb reads and writes inside the atespace of its entry, and the removal of one agent leaves the other.
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
+agent_space() {
+  local space="$1" name="$2" template="$3" host="$4" mode="${5:-cold}"
+  mkdir -p "$work/actors/$name"
+  printf '%s %s %s-%s egress-%s %s\n' "$name" "$space" "$name" "$template" "$host" "$mode" >"$work/plan-$name"
+  printf '%s-%s' "$name" "$template" >"$work/actors/$name/template-name"
+  printf 'egress-%s' "$host" >"$work/actors/$name/egress-hash"
+  printf 'metadata:\n  atespace: %s\n  name: %s-%s\n' "$space" "$name" "$template" >"$work/actors/$name/template.yaml"
+  printf '{"metadata":{"atespace":"%s","name":"default"},"rules":[{"https":{"hostnames":["%s"]}}]}' "$space" "$host" >"$work/actors/$name/egress-policy.json"
+}
+agent_space apps web "$t1" one
+agent_space other web2 "$t1" one
+plan_file="$work/plan-web" pass "two atespaces, web"
+plan_file="$work/plan-web2" pass "two atespaces, web2"
+expect_calls "create atespace other
+create actor-template web2-$t1 @other
+create actor web2 web2-$t1 @other
+create egress-policy web2 @other
+" "an agent of another atespace registers inside its own atespace"
+plan_file="$work/plan-web" pass "two atespaces, repeat web"
+expect_calls "" "a repeat of the first atespace changes nothing"
+plan_file="$work/plan-web2" pass "two atespaces, repeat web2"
+expect_calls "" "a repeat of the second atespace changes nothing"
+echo "web2-$t1 ACTOR_STATE_CRASHED" >"$work/state/actors/other.web2"
+plan_file="$work/plan-web2" pass "two atespaces, revert"
+expect_calls "revert actor web2 @other
+" "a revert goes to the atespace of the entry"
+agent_space other web2 "$t2" one
+echo "web2-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/other.web2"
+plan_file="$work/plan-web2" pass "two atespaces, update"
+expect_calls "create actor-template web2-$t2 @other
+update actor web2 web2-$t2 @other
+delete actor-template web2-$t1 @other
+" "an update and the cleanup go to the atespace of the entry"
+agent_space other web2 "$t2" one warm
+echo "web2-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/other.web2"
+plan_file="$work/plan-web2" pass "two atespaces, resume"
+expect_calls "resume actor web2 @other
+" "a resume goes to the atespace of the entry"
+[ "$(cat "$work/state/actors/web")" = "web-$t1 ACTOR_STATE_SUSPENDED" ] || { echo "FAIL: the actor of the first atespace changed" >&2; exit 1; }
+plan_file="$work/plan-web" run_unregister || { cat "$work/out"; echo "FAIL: unregister in the first atespace failed" >&2; exit 1; }
+expect_calls "delete actor web
+delete actor-template web-$t1
+delete atespace apps
+" "unregister of the first atespace deletes it, as it holds no object of the other atespace"
+[ -e "$work/state/actors/other.web2" ] && [ -e "$work/state/templates/other.web2-$t2" ] && [ -e "$work/state/policies/other.web2" ] && [ -e "$work/state/atespaces/other" ] || { echo "FAIL: unregister touched the other atespace" >&2; exit 1; }
+plan_file="$work/plan-web2" run_unregister || { cat "$work/out"; echo "FAIL: unregister in the second atespace failed" >&2; exit 1; }
+expect_calls "delete actor web2 @other
+delete actor-template web2-$t2 @other
+delete atespace other
+" "unregister of the second atespace deletes only its own objects"
+
+# A long list. The Job passes the lists to jq through files, because one argument of the command line has a size limit.
+rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
+: >"$work/bindings"
+configure "$t2" two
+touch "$work/state/templates/web-$t1"
+echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+pass "large list, setup"
+echo 3000 >"$work/state/big-template-list"
+touch "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/uid-web-$t1"
+echo "web-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/session-1"
+pass "large list, a golden actor and a real reference"
+expect_calls "" "a long template list, a golden actor and a real reference: the template stays"
+[ "$(cat "$work/state/list-bytes")" -gt 291800 ] || { echo "FAIL: the list is only $(cat "$work/state/list-bytes") bytes" >&2; exit 1; }
+rm "$work/state/actors/session-1"
+pass "large list, the golden actor only"
+expect_calls "delete actor-template web-$t1
+" "a long template list: the template that only the golden actor references is deleted"
+printf 'web apps web-%s egress-two\n' "$t1" >"$work/plan"
+touch "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_SUSPENDED" >"$work/state/actors/session-1"
+run_unregister || { cat "$work/out"; echo "FAIL: unregister with a long list failed" >&2; exit 1; }
+expect_calls "delete actor web
+" "unregister with a long list keeps the template that a real actor uses"
+rm "$work/state/big-template-list" "$work/state/actors/session-1"
+
+# A list that cannot be read, or is not what the Job expects, stops the sync and the hook before any template delete.
+configure "$t2" two
+rm -f "$work/state/templates"/*
+touch "$work/state/templates/web-$t2"
+echo "web-$t2 ACTOR_STATE_SUSPENDED" >"$work/state/actors/web"
+pass "malformed lists, setup"
+touch "$work/state/templates/web-$t1"
+for flag in malformed-template-list malformed-actor-list null-actor-list empty-template-list block-write; do
+  touch "$work/state/$flag"
+  if run; then echo "FAIL: $flag did not fail the sync" >&2; cat "$work/out" >&2; exit 1; fi
+  expect_calls "" "$flag stops the sync before any template delete"
+  [ -e "$work/state/templates/web-$t1" ] || { echo "FAIL: $flag lost a template" >&2; exit 1; }
+  rm "$work/state/$flag"
+done
+printf 'web apps web-%s egress-two\n' "$t1" >"$work/plan"
+for flag in malformed-template-list malformed-actor-list null-actor-list empty-template-list block-write; do
+  touch "$work/state/$flag" "$work/state/actors/web"
+  if run_unregister; then echo "FAIL: $flag did not fail unregister" >&2; cat "$work/out" >&2; exit 1; fi
+  expect_calls "delete actor web
+" "$flag stops unregister before any template delete"
+  [ -e "$work/state/templates/web-$t1" ] || { echo "FAIL: $flag lost a template in unregister" >&2; exit 1; }
+  rm "$work/state/$flag"
+done

@@ -175,23 +175,6 @@ tests:
           path: spec.template.spec.initContainers[4].name
           value: patch-egress
         template: templates/job.yaml
-      - notMatchRegex:
-          path: spec.template.spec.initContainers[4].command[2]
-          pattern: 'ca-certificates.crt" "\$dir/atenet-egress.yaml" \|\|'
-        template: templates/job.yaml
-
-  - it: builds the CA and the OTLP hash into the egress gateway together
-    set:
-      otlp.enabled: false
-      egress.trustedCaPem: |
-        -----BEGIN CERTIFICATE-----
-        MIIB
-        -----END CERTIFICATE-----
-    template: templates/configmap.yaml
-    asserts:
-      - matchRegex:
-          path: data["egress-build"]
-          pattern: '- \.\./patches/26-egress-trusted-ca\n\s+- \.\./patches/29-otel-restart-egress'
 
   - it: has no egress build with the defaults
     template: templates/job.yaml
@@ -199,3 +182,54 @@ tests:
       - equal:
           path: spec.template.spec.initContainers[-1].name
           value: patch-postgres
+
+  - it: puts the OTLP hash on the bundled credential provider, which reads ate-otel-config since v1.1.0
+    set:
+      otlp.enabled: false
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["patch-31-otel-restart-provider"]
+          pattern: 'name: k8s-credential-provider[\s\S]*substrate-install/otel-sha256'
+      - matchRegex:
+          path: data["provider-build"]
+          pattern: 'egress-credential-injection/k8s-credential-provider.yaml[\s\S]*patches/31-otel-restart-provider'
+
+  - it: gives the credential provider the same hash as the other pods and no hash with the upstream default
+    set:
+      otlp.endpoint: http://otel-collector.monitoring.svc:4317
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["patch-31-otel-restart-provider"]
+          pattern: 'substrate-install/otel-sha256: [0-9a-f]{64}'
+      - matchRegex:
+          path: data["patch-31-otel-restart-provider"]
+          pattern: 'otel-sha256: 42a169d7d1eb6efe6d133678cf5bcb1966a6c68a3bc7f194f31ec75f93372889'
+      - matchRegex:
+          path: data["patch-29-otel-restart-egress"]
+          pattern: 'otel-sha256: 42a169d7d1eb6efe6d133678cf5bcb1966a6c68a3bc7f194f31ec75f93372889'
+
+  - it: builds nothing for the credential provider with the upstream default
+    asserts:
+      - notExists:
+          path: data["patch-31-otel-restart-provider"]
+        template: templates/configmap.yaml
+      - notExists:
+          path: data["provider-build"]
+        template: templates/configmap.yaml
+
+  - it: patches the credential provider as the last step, and only after the egress step
+    set:
+      otlp.enabled: false
+    template: templates/job.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[5].name
+          value: patch-credential-provider
+      - matchRegex:
+          path: spec.template.spec.initContainers[5].command[2]
+          pattern: 'no longer reads ate-otel-config[\s\S]*kustomize build[\s\S]*provider-build'
+      - equal:
+          path: spec.template.spec.initContainers[4].name
+          value: patch-egress

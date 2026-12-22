@@ -16,6 +16,27 @@
 # name hash: the script compares it with the live policy and updates it in place.
 # A template-only entry (mode "template") registers its template and waits for the golden
 # snapshot. It creates no actor and no egress policy: another client creates the actors.
+#
+# A sync never deletes an actor, and it never deletes a template that an actor uses. The state of an
+# actor decides what a sync does when the template of the plan differs from the template of the actor:
+#   missing    create the actor.
+#   unknown    hold it before anything else (no state, or ACTOR_STATE_UNSPECIFIED), whatever the template.
+#   suspended  move it in place. If the server refuses, read the actor again: it may be busy now. If it is still
+#              suspended, hold it: the actor keeps its template and state.
+#   crashed    revert it to its latest durable snapshot, if any, then read it again and act on the new state. If the server
+#              refuses, read it again. If it is still crashed, hold it.
+#   reverting  repeat the idempotent revert to finish an interrupted request, then read the actor again.
+#   deleting   wait, with a limit, until the delete is done, then create the actor. A sync sends no delete.
+#   other      busy (for example running): leave it. A later sync moves it once it is suspended.
+# A held or busy actor stays as it is, with its egress policy and its templates, and the Job fails
+# with the reason after the other actors and the bindings are done. A wait that times out holds the actor and
+# does not stop the Job. Only "unregister" deletes actors, and only those of its own plan. Every step reads the
+# live state first and a retry is safe.
+#
+# A template is kept while an actor of the same atespace uses it. The check lists the actors of the atespace of
+# the entry. It does not list other atespaces, because the Job holds roles in the atespaces of its own entries and
+# the chart does not widen them for this check. An actor of another atespace that uses a template of this
+# atespace is not seen.
 set -euo pipefail
 
 NS="${SUBSTRATE_NAMESPACE:-ate-system}"
@@ -29,6 +50,9 @@ WORK="$(mktemp -d)"
 export ATE_NAMESPACE="$NS"
 
 BUSY=()
+HELD=()
+SETTLED=1
+TRANSIENT_TIMED_OUT=0
 SEEN_ATESPACES=" "
 LAST_ERROR=""
 
@@ -81,6 +105,27 @@ wait_until() {
   done
 }
 
+# Waits for a state that another client or an earlier run is changing. On a timeout it returns 1, and the caller
+# holds the actor, so the other actors and the bindings still go on. After one timeout the later waits make one
+# check each, so a stuck cluster does not run the Job past its time limit.
+wait_transient() {
+  local what="$1" deadline
+  shift
+  if "$@"; then return 0; fi
+  if [ "$TRANSIENT_TIMED_OUT" = 1 ]; then return 1; fi
+  deadline=$((SECONDS + WAIT_SECONDS))
+  log "Waiting up to $WAIT_SECONDS seconds: $what"
+  until "$@"; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      log "Timed out after $WAIT_SECONDS seconds: $what"
+      [ -z "$LAST_ERROR" ] || log "Last error: $LAST_ERROR"
+      TRANSIENT_TIMED_OUT=1
+      return 1
+    fi
+    sleep "$POLL_SECONDS"
+  done
+}
+
 # kubectl ate finds a ready pod of ate-api-server, so a successful read shows the API is up.
 api_available() {
   LAST_ERROR=$(ate get atespaces -o json 2>&1 >/dev/null) || return 1
@@ -121,7 +166,16 @@ ensure_template() {
 # Brings the egress policy of the actor to the rules in the ConfigMap, in place.
 reconcile_egress_policy() {
   local actor="$1" atespace="$2" desired="$ACTORS_DIR/$actor/egress-policy.json" live
-  live=$(ate get egress-policy "$actor" -a "$atespace" -o json 2>/dev/null || true)
+  # A missing policy is an empty result or NotFound. Any other failure stops the Job: it must not read as "missing".
+  if ! live=$(ate get egress-policy "$actor" -a "$atespace" -o json 2>"$WORK/stderr"); then
+    case "$(cat "$WORK/stderr")" in
+      *NotFound*) live="" ;;
+      *)
+        cat "$WORK/stderr" >&2
+        exit 1
+        ;;
+    esac
+  fi
   if [ ! -f "$desired" ]; then
     if [ -n "$live" ]; then
       log "Delete egress policy of $atespace/$actor"
@@ -194,10 +248,26 @@ delete_old_templates() {
     '.actorTemplates[]? | .metadata.name | select(test($pattern) and . != $keep)' <<<"$FETCHED")
 }
 
-# The templates that the actors of an atespace use, one per line.
+# The templates that the actors of an atespace use, one per line. The server runs a golden actor for each template to
+# build its golden snapshot. It lives in the atespace of the template, and its name is the uid of the template. It is
+# not a user of the template, and DeleteActorTemplate removes it. The Job ignores an actor only when its name is the
+# uid of the template that it references. Missing data keeps the reference: a template with no uid ignores nothing.
+# Both lists go to jq through files in the work directory: a list can be larger than one argument of the command line.
+# A list that is missing, cannot be written or read, is not valid JSON or is not one object fails the function, so the
+# caller stops before it deletes a template. The caller must assign the result with a plain assignment.
 templates_in_use() {
   fetch get actors -a "$1" || return 0
-  jq -r '.actors[]? | .actorTemplate.name // empty' <<<"$FETCHED"
+  printf '%s' "$FETCHED" >"$WORK/actors.json" || return 1
+  fetch get actor-templates -a "$1" || return 0
+  printf '%s' "$FETCHED" >"$WORK/templates.json" || return 1
+  jq -nr --slurpfile actors "$WORK/actors.json" --slurpfile templates "$WORK/templates.json" '
+    def one(what): if length == 1 and (.[0] | type) == "object" then .[0] else error(what + " is not one JSON object") end;
+    ($actors | one("the actor list")) as $actorList
+    | ($templates | one("the template list")) as $templateList
+    | ([$templateList.actorTemplates[]? | select((.metadata.uid // "") != "") | {key: .metadata.name, value: .metadata.uid}] | from_entries) as $uid
+    | $actorList.actors[]? | . as $actor | $uid[$actor.actorTemplate.name // ""] as $golden
+    | select($golden == null or $actor.metadata.name != $golden)
+    | $actor.actorTemplate.name // empty'
 }
 
 # The server builds the golden snapshot of a new template: it starts a golden actor, takes a
@@ -233,38 +303,42 @@ create_actor() {
   create actor "$actor" --template "$template" -a "$atespace"
 }
 
-# Moves an idle actor to the new template. A suspended actor keeps its identity and
+# Moves a suspended actor to the new template. A suspended actor keeps its identity and
 # its durable volumes with an update. Its memory and root filesystem restart from the
-# new template (measured on kind: the counters of the demo actor restart at 1). The server refuses the update when the snapshot location or the
-# volumes differ. Then, and for a crashed actor, the script deletes the actor and
-# its state and creates it again.
-swap_template() {
-  local actor="$1" atespace="$2" template="$3" state="$4" out
+# new template (measured on kind: the counters of the demo actor restart at 1). The server
+# refuses the update when the snapshot location or the volumes differ. Then it returns 1 and
+# the actor stays as it is: a sync never deletes an actor. It returns 2 when the server answers Aborted,
+# which means that another operation holds the lease of the actor. The caller reads the actor again.
+move_actor() {
+  local actor="$1" atespace="$2" template="$3" out
   ensure_template "$actor" "$atespace" "$template"
-  if [ "$state" = "ACTOR_STATE_SUSPENDED" ]; then
-    if out=$(ate update actor "$actor" --template "$template" -a "$atespace" 2>&1); then
-      log "Moved actor $atespace/$actor to $template in place"
-      return 0
-    fi
-    case "$out" in
-      *FailedPrecondition*) log "The server refused an in-place update: $out" ;;
-      *)
-        printf '%s\n' "$out" >&2
-        exit 1
-        ;;
-    esac
+  if out=$(ate update actor "$actor" --template "$template" -a "$atespace" 2>&1); then
+    log "Moved actor $atespace/$actor to $template in place"
+    return 0
   fi
-  log "Delete actor $atespace/$actor and create it from $template. Its state is lost."
-  ate delete actor "$actor" -a "$atespace"
-  create_actor "$actor" "$atespace" "$template"
+  case "$out" in
+    *FailedPrecondition*)
+      log "The server refused the in-place update of $atespace/$actor: $out"
+      return 1
+      ;;
+    *Aborted*)
+      log "The server is busy with $atespace/$actor: $out"
+      return 2
+      ;;
+    *)
+      printf '%s\n' "$out" >&2
+      exit 1
+      ;;
+  esac
 }
 
-# Returns a crashed actor to its last snapshot. It returns 1 when the server refuses with
-# FailedPrecondition, for example when the actor has no snapshot. The caller then recreates the actor.
+# Keeps the latest durable snapshot, if any. The revert is idempotent on the server, and it also accepts an actor
+# in REVERTING: each step keys on a stored field, so a call finishes a request that an earlier run did not. It returns 1
+# on FailedPrecondition and 2 on Aborted when another operation holds the lease of the actor.
 revert_actor() {
   local actor="$1" atespace="$2" out
   if out=$(ate revert actor "$actor" -a "$atespace" 2>&1); then
-    log "Actor $atespace/$actor had crashed. Reverted it to its last snapshot."
+    log "Reverted actor $atespace/$actor. Only the latest durable snapshot, if any, is retained."
     return 0
   fi
   case "$out" in
@@ -272,12 +346,29 @@ revert_actor() {
       log "The server refused to revert $atespace/$actor: $out"
       return 1
       ;;
+    *Aborted*)
+      log "The server is busy with $atespace/$actor: $out"
+      return 2
+      ;;
     *)
-      printf '%s
-' "$out" >&2
+      printf '%s\n' "$out" >&2
       exit 1
       ;;
   esac
+}
+
+# Records an actor that the sync left as it was, and why. The Job fails at the end with the list.
+hold_actor() {
+  local actor="$1" atespace="$2" reason="$3" action="$4"
+  log "Actor $atespace/$actor is left as it is: $reason"
+  HELD+=("$atespace/$actor: $reason $action")
+}
+
+actor_gone() {
+  if fetch get actor "$1" -a "$2"; then
+    LAST_ERROR="the actor is still deleting"
+    return 1
+  fi
 }
 
 # Resumes a suspended actor, so that its first request does not wait for a start. A webhook sender
@@ -291,8 +382,97 @@ warm_actor() {
   fi
 }
 
+# Brings one actor to the template of the plan, or records why it did not. It sets SETTLED to 1 when the actor
+# uses the template, and to 0 when the actor is busy or held. It reads the actor again after each change of
+# state and after each refusal, up to 5 times, so it does not act on a read that an earlier step made old. A race stays
+# between the last read and the call: the revert of this release has no precondition flag in kubectl ate, and the
+# server accepts it from RUNNING. If another client resumes a crashed actor between the read and the revert, the revert
+# discards that execution. The API has a version guard that the client does not expose. See the README.
+# It never returns a failure: the caller goes on with the other actors, and the Job fails at the end.
+reconcile_actor() {
+  local actor="$1" atespace="$2" template="$3" current state attempt diagnose status now
+  diagnose="Verify it with kubectl ate get actor $actor -a $atespace -o json."
+  SETTLED=0
+  for attempt in 1 2 3 4 5; do
+    if ! fetch get actor "$actor" -a "$atespace"; then
+      create_actor "$actor" "$atespace" "$template"
+      SETTLED=1
+      return 0
+    fi
+    current=$(jq -r '.actorTemplate.name // ""' <<<"$FETCHED")
+    state=$(jq -r '.status.state // ""' <<<"$FETCHED")
+    case "$state" in
+      ACTOR_STATE_DELETING)
+        # An operator or an interrupted unregister started this delete. The sync sends no delete.
+        log "Actor $atespace/$actor is deleting. Wait until the delete is done."
+        if ! wait_transient "actor $atespace/$actor to finish deleting" actor_gone "$actor" "$atespace"; then
+          hold_actor "$actor" "$atespace" "it is still deleting." "The sync sends no delete. $diagnose If the delete was interrupted, run the same delete again by hand, then sync again."
+          return 0
+        fi
+        continue
+        ;;
+      ACTOR_STATE_CRASHED | ACTOR_STATE_REVERTING)
+        # A crash loses the worker of the actor, as a roll of the worker pods does. Nothing else repairs it,
+        # because the template can be current. Revert is the repair that upstream gives: the actor keeps its
+        # identity, its volumes and its egress policy, and its latest durable snapshot, if any. A request that an
+        # earlier run or client left in REVERTING does not finish by waiting: the same call finishes it.
+        status=0
+        revert_actor "$actor" "$atespace" || status=$?
+        if [ "$status" = 2 ]; then
+          sleep "$POLL_SECONDS"
+          continue
+        fi
+        if [ "$status" = 0 ]; then continue; fi
+        # Refused. Read again: another client can have reverted it, or it can run now.
+        if ! fetch get actor "$actor" -a "$atespace"; then continue; fi
+        now=$(jq -r '.status.state // ""' <<<"$FETCHED")
+        if [ "$now" != ACTOR_STATE_CRASHED ] && [ "$now" != ACTOR_STATE_REVERTING ]; then continue; fi
+        if [ "$now" = ACTOR_STATE_REVERTING ]; then
+          hold_actor "$actor" "$atespace" "it is still reverting and the server refused to revert it again." "Its state is kept. $diagnose The server message above gives the reason."
+        else
+          hold_actor "$actor" "$atespace" "it has crashed and the server refused to revert it." "Its state is kept. $diagnose The server message above gives the reason."
+        fi
+        return 0
+        ;;
+      ACTOR_STATE_SUSPENDED | ACTOR_STATE_RUNNING | ACTOR_STATE_RESUMING | ACTOR_STATE_SUSPENDING) ;;
+      *)
+        # Any other state, even with the current template: this release of the Job does not know what it means.
+        hold_actor "$actor" "$atespace" "its state is unknown (${state:-none})." "$diagnose Then sync again."
+        return 0
+        ;;
+    esac
+    if [ "$current" = "$template" ]; then
+      SETTLED=1
+      return 0
+    fi
+    if [ "$state" != ACTOR_STATE_SUSPENDED ]; then
+      log "Actor $atespace/$actor is busy ($state) and uses $current."
+      BUSY+=("$atespace/$actor")
+      return 0
+    fi
+    log "Move actor $atespace/$actor from $current to $template"
+    status=0
+    move_actor "$actor" "$atespace" "$template" || status=$?
+    if [ "$status" = 0 ]; then
+      SETTLED=1
+      return 0
+    fi
+    if [ "$status" = 2 ]; then
+      sleep "$POLL_SECONDS"
+      continue
+    fi
+    # Refused. Read again: the actor can have started since the first read. Then it is busy, and the next read says so.
+    if ! fetch get actor "$actor" -a "$atespace" || [ "$(jq -r '.status.state // ""' <<<"$FETCHED")" != ACTOR_STATE_SUSPENDED ]; then
+      continue
+    fi
+    hold_actor "$actor" "$atespace" "the server refused the in-place update from $current to $template." "Its state and template are kept. $diagnose The server message above gives the reason. Keep the old template in the values until its owner decides."
+    return 0
+  done
+  hold_actor "$actor" "$atespace" "the server stayed busy or its state kept changing during the run." "$diagnose Then sync again."
+}
+
 reconcile() {
-  local actor="$1" atespace="$2" template="$3" egress_hash="$4" mode="${5:-cold}" current state
+  local actor="$1" atespace="$2" template="$3" egress_hash="$4" mode="${5:-cold}" current state in_use
   wait_until "ConfigMap of actor $actor holds $template and $egress_hash" actor_data_current "$actor" "$template" "$egress_hash"
   ensure_atespace "$atespace"
   if [ "$mode" = "template" ]; then
@@ -300,45 +480,12 @@ reconcile() {
     return 0
   fi
 
-  if ! fetch get actor "$actor" -a "$atespace"; then
-    create_actor "$actor" "$atespace" "$template"
-  else
-    current=$(jq -r '.actorTemplate.name // ""' <<<"$FETCHED")
-    state=$(jq -r '.status.state // ""' <<<"$FETCHED")
-    if [ "$state" = "ACTOR_STATE_CRASHED" ]; then
-      # A crash loses the worker of the actor, as a roll of the worker pods does. Nothing else repairs it,
-      # because the template can be current. Revert is the repair that upstream gives: the actor keeps its
-      # identity, its volumes and its egress policy, and returns to its last snapshot.
-      if revert_actor "$actor" "$atespace"; then
-        state="ACTOR_STATE_SUSPENDED"
-      elif [ "$current" = "$template" ]; then
-        log "Delete actor $atespace/$actor and create it again from $template. Its state is lost."
-        ate delete actor "$actor" -a "$atespace"
-        create_actor "$actor" "$atespace" "$template"
-        state="ACTOR_STATE_SUSPENDED"
-      fi
-    fi
-    if [ "$state" = "ACTOR_STATE_DELETING" ]; then
-      # An earlier delete did not finish. Run it again, which is safe.
-      log "Actor $atespace/$actor is deleting. Run the delete again."
-      ate delete actor "$actor" -a "$atespace"
-      create_actor "$actor" "$atespace" "$template"
-    elif [ "$current" != "$template" ]; then
-      case "$state" in
-        ACTOR_STATE_SUSPENDED | ACTOR_STATE_CRASHED)
-          log "Move actor $atespace/$actor from $current to $template"
-          swap_template "$actor" "$atespace" "$template" "$state"
-          ;;
-        *)
-          log "Actor $atespace/$actor is busy ($state) and uses $current."
-          BUSY+=("$atespace/$actor")
-          return 0
-          ;;
-      esac
-    fi
-  fi
+  reconcile_actor "$actor" "$atespace" "$template"
+  [ "$SETTLED" = 1 ] || return 0
   reconcile_egress_policy "$actor" "$atespace"
-  delete_old_templates "$actor" "$atespace" "$template"
+  # A plain assignment, so a failed list stops the script instead of reading as "no actor".
+  in_use=$(templates_in_use "$atespace")
+  delete_old_templates "$actor" "$atespace" "$template" "$in_use"
   if [ "$mode" = "warm" ]; then warm_actor "$actor" "$atespace"; fi
   log "Actor $atespace/$actor is current"
 }
@@ -393,7 +540,7 @@ reconcile_binding() {
 # owner role, which the Job holds in each atespace (see the bindings). An atespace that another
 # agent still uses answers FailedPrecondition, and the script leaves it. Each step accepts NotFound.
 unregister() {
-  local actor atespace mode atespaces=" " first
+  local actor atespace mode atespaces=" " first in_use
   read -r _ first _ <"$PLAN" || true
   if [ -z "$first" ]; then
     log "The plan is empty. Nothing to unregister."
@@ -406,7 +553,10 @@ unregister() {
       log "Delete actor $atespace/$actor"
       delete_object actor "$actor" -a "$atespace" || exit 1
     fi
-    delete_old_templates "$actor" "$atespace" ""
+    # A fresh list after the delete, as a plain assignment: a failed list stops the hook. A template that an actor
+    # of another agent or client uses stays, and then the atespace is not empty and stays too.
+    in_use=$(templates_in_use "$atespace")
+    delete_old_templates "$actor" "$atespace" "" "$in_use"
     case "$atespaces" in *" $atespace "*) ;; *) atespaces="$atespaces$atespace " ;; esac
   done 3<"$PLAN"
   for atespace in $atespaces; do
@@ -437,10 +587,16 @@ if [ -s "$BINDINGS" ]; then
   done 3<"$BINDINGS"
 fi
 
-# A busy actor keeps its old template. The Job fails so the drift is visible in Argo CD.
-# A retry or a later sync moves the actor once it is suspended.
+# A busy or held actor keeps its old template and its state. The Job fails so the drift is visible in Argo CD.
+# A retry or a later sync moves a busy actor once it is suspended.
 if [ "${#BUSY[@]}" -gt 0 ]; then
   log "FAILED: busy actors were not moved to their new template: ${BUSY[*]}. Suspend them, or wait until they suspend, and sync again."
+fi
+if [ "${#HELD[@]}" -gt 0 ]; then
+  log "FAILED: the sync left these actors as they are:"
+  printf '  %s\n' "${HELD[@]}"
+fi
+if [ "${#BUSY[@]}" -gt 0 ] || [ "${#HELD[@]}" -gt 0 ]; then
   exit 1
 fi
 log "Registration done."

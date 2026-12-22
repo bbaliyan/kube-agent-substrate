@@ -1,0 +1,9 @@
+# expect: environment variable ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP both set
+# Input that the chart must refuse: the native setting twice, in the config and in the environment.
+config:
+  atenet:
+    egress:
+      upstreamCABundleConfigMap: egress-roots
+env:
+  - name: ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP
+    value: egress-roots

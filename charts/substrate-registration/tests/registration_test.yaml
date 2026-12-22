@@ -36,6 +36,16 @@ tests:
           value: |
             pr-review reviews pr-review-453ef36640 4f53cda18c cold
 
+  - it: plans another template name when the snapshot storage location changes, and the same egress hash
+    template: templates/configmap.yaml
+    set:
+      snapshotStorageLocation: objectstore://other
+    asserts:
+      - equal:
+          path: data.plan
+          value: |
+            pr-review reviews pr-review-a1f2c33f47 29094721af cold
+
   - it: plans the template name that the substrate-actor chart renders
     template: templates/configmap.yaml
     asserts:
@@ -178,7 +188,7 @@ tests:
   - it: rejects substrate.version, which the digest-only image reference replaced
     template: templates/job.yaml
     set:
-      substrate.version: v1.0.1
+      substrate.version: v1.1.0
     asserts:
       - failedTemplate:
           errorPattern: "version"

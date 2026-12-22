@@ -1,6 +1,6 @@
 # kube-agent-substrate
 
-Helm charts that install the [Agent Substrate](https://github.com/agent-substrate/substrate) v1.0.1 control plane on a Kubernetes cluster and run actors on it. An actor is a sandboxed process that Substrate can suspend to a snapshot and resume later.
+Helm charts that install the [Agent Substrate](https://github.com/agent-substrate/substrate) v1.1.0 control plane on a Kubernetes cluster and run actors on it. An actor is a sandboxed process that Substrate can suspend to a snapshot and resume later.
 
 ## Charts
 
@@ -39,7 +39,7 @@ Not verified: an install on Amazon EKS or any AWS cluster, Google GKE, Azure AKS
 - The stub of the GKE `PodMonitoring` CRD, on any cluster without the GKE operator. Set `podMonitoringCrdStub: true` in the values of `substrate-install`.
 - An S3 bucket, or a bucket in an S3-compatible store.
 - One CPU model for each worker pool (see [One CPU model for each pool](#one-cpu-model-for-each-pool)).
-- trust-manager, only if you set `egress.trustedCaPem`.
+- trust-manager, only if you use it to build the CA bundle ConfigMap (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)).
 
 [docs/cluster-requirements.md](docs/cluster-requirements.md) lists each requirement with a command that verifies it.
 
@@ -87,7 +87,7 @@ The `substrate-actor` and `substrate-registration` releases must be in the same 
 
 ## Install the control plane
 
-The `substrate-install` chart runs one Job that installs the release in `substrate.version` (default `v1.0.1`).
+The `substrate-install` chart runs one Job that installs the release in `substrate.version` (default `v1.1.0`).
 
 ### Values that matter
 
@@ -101,7 +101,7 @@ The `substrate-install` chart runs one Job that installs the release in `substra
 | `postgres.*` | upstream numbers | Size of the bundled Postgres (see [Postgres sizing](#postgres-sizing)). |
 | `selinux.*` | off | SELinux type of the `atelet` pods (see [SELinux](#selinux)). |
 | `atelet.snapshotDetachDelay` | `""` | How long a suspended actor keeps its snapshot on the node (see [Snapshot detach delay](#snapshot-detach-delay)). |
-| `egress.trustedCaPem` | `""` | A private CA for the egress gateway (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)). |
+| `config.atenet.egress.upstreamCABundleConfigMap` | unset | The ConfigMap in `ate-system`, as `NAME` or `NAME/KEY`, that holds the roots of the egress gateway (see [Trust a private CA on the egress gateway](#trust-a-private-ca-on-the-egress-gateway)). |
 | `otlp.endpoint`, `otlp.enabled` | `""`, `true` | Where the OTLP telemetry goes, or no OTLP export (see [OTLP export](#otlp-export)). |
 | `createNamespace` | `true` | Renders the namespace `ate-system` with the `privileged` Pod Security level. Set it to `false` if you create the namespace yourself. |
 | `rbac.clusterRole` | `cluster-admin` | The role of the Job. The install creates cluster roles, and an account can only grant what it holds. |
@@ -121,8 +121,9 @@ The chart sets some parts of the document, and a value cannot change them. These
 2. The `patch` init container adds each patch to the kustomization of that copy.
 3. The `patch-postgres` init container writes the Postgres sizing over the Postgres manifest.
 4. If `otlp.endpoint` is set or `otlp.enabled` is `false`, the `patch-otel` init container writes the OTLP settings over the OTLP ConfigMap.
-5. If `egress.trustedCaPem` is set, or the `otlp` values change the OTLP export, the `patch-egress` init container writes the CA mount and the OTLP hash over the egress gateway manifest.
-6. The `deploy` container runs `ate-setup deploy` on the patched copy.
+5. If the `otlp` values change the OTLP export, the `patch-egress` init container writes the OTLP hash over the egress gateway manifest.
+6. If the `otlp` values change the OTLP export, the `patch-credential-provider` init container writes the OTLP hash over the manifest of the bundled credential provider.
+7. The `deploy` container runs `ate-setup deploy` on the patched copy.
 
 The Job and its ConfigMap carry a hash of the Job inputs in their names. A change to one of these inputs creates a new Job: the image, the patches, the config, the environment and the resources. The node selector, the tolerations, the service account, `backoffLimit` and `activeDeadlineSeconds` count too. The same inputs find the old Job, and nothing runs again. A repeat run on an installed cluster changes nothing.
 
@@ -136,10 +137,10 @@ A patch is a kustomize `Component`. The chart applies the patches in the order o
 | `15-atelet-snapshot-detach-delay` | Generated from `atelet` | If `atelet.snapshotDetachDelay` is set. |
 | `20-storage-profile` | Generated from `storage` | Always. |
 | `25-atelet-selinux` | Generated from `selinux` | If `selinux.enabled` is `true`. |
-| `26-egress-trusted-ca` | Generated from `egress` | If `egress.trustedCaPem` is set. |
 | `27-otel-export` | Generated from `otlp` | If `otlp.endpoint` is set or `otlp.enabled` is `false`. |
 | `28-otel-restart` | Generated from `otlp` | With `27-otel-export`. |
 | `29-otel-restart-egress` | Generated from `otlp` | With `27-otel-export`. The `patch-egress` step applies it. |
+| `31-otel-restart-provider` | Generated from `otlp` | With `27-otel-export`. The `patch-credential-provider` step applies it. |
 | `30-postgres-sizing` | Generated from `postgres` | Always. |
 
 To add a static patch, add a directory with a `kustomization.yaml` to `charts/substrate-install/patches/`. Start the name with a number. Each patch holds `test` operations, so the install stops if a new upstream release moves the field that the patch changes.
@@ -221,21 +222,68 @@ The patch changes the pod template of `atelet`, so a change of the value restart
 
 ### Trust a private CA on the egress gateway
 
-The egress gateway ends the TLS of an actor and opens a new TLS connection to the real server. It verifies that server against the public roots only. A server behind a private CA fails with a 503 and `upstream_failure TLS_error` in the gateway log.
+The egress gateway ends the TLS of an actor and opens a new TLS connection to the real server. By default it verifies that server against the public roots in its image. A server behind a private CA then fails with a 503 and `upstream_failure TLS_error` in the gateway log. The gateway fails closed: a server with an untrusted issuer is never reached.
 
-Set `egress.trustedCaPem` to the PEM of the CA. It can hold more than one certificate. The chart then:
+Upstream Substrate v1.1.0 reads the roots from a ConfigMap. The chart passes the setting on in the install document:
 
-1. Renders a trust-manager `Bundle` named `egress-ca-bundle` with the default public roots and your CA. trust-manager writes it as a ConfigMap in `ate-system`.
-2. Generates the patch `26-egress-trusted-ca`. The patch mounts that ConfigMap over `/etc/ssl/certs/ca-certificates.crt` in the `envoy` container of `atenet-egress`.
-3. Puts a hash of the PEM on the gateway pod, so a new CA restarts the gateway.
+```yaml
+config:
+  atenet:
+    egress:
+      upstreamCABundleConfigMap: egress-roots   # NAME, or NAME/KEY. The default key is ca.crt.
+```
 
-A value with only spaces counts as empty, and the chart then renders no Bundle and no patch. A value without `BEGIN CERTIFICATE` fails the schema.
+The PEM bundle in that key **replaces** the roots of the gateway. If actors also reach public servers, the bundle must hold the public roots and your CA. The setting works on both profiles and on both data planes.
 
-`ate-setup` applies `atenet-egress.yaml` on its own, outside the base kustomization. The `patch-egress` step therefore builds that manifest with the patch and writes it back. With a CA, the step fails if the manifest no longer reads `/etc/ssl/certs/ca-certificates.crt`. It also fails if the marker line `#ATE_EGRESS_INJECT_FLAGS` is not there exactly once. `make test-image` runs this step on the real release manifest. No check runs it on a cluster.
+1. Build the bundle. With trust-manager, a `Bundle` makes it from the default CA package and your CA, and writes the ConfigMap in `ate-system`:
+
+   ```yaml
+   apiVersion: trust.cert-manager.io/v1alpha1
+   kind: Bundle
+   metadata:
+     name: egress-roots
+   spec:
+     sources:
+       - useDefaultCAs: true
+       - inLine: |
+           -----BEGIN CERTIFICATE-----
+           ...
+           -----END CERTIFICATE-----
+     target:
+       configMap:
+         key: ca.crt
+       namespaceSelector:
+         matchLabels:
+           kubernetes.io/metadata.name: ate-system
+   ```
+
+2. Create the ConfigMap before the install. On a new install, create the `ate-system` namespace first (`createNamespace: false`).
+3. Set `config.atenet.egress.upstreamCABundleConfigMap` and run `helm upgrade`.
+
+What the install does with it:
+
+- Before it applies anything, `ate-setup` verifies that the ConfigMap exists and that the key holds only PEM X.509 certificates. A missing ConfigMap, a missing key or a malformed bundle fails the Job. The check is stricter than Envoy: it refuses a certificate that Go cannot parse.
+- It mounts the key at `/run/egress-upstream-ca/ca-bundle.pem` in the gateway and points the upstream validation at that file.
+- The chart renders no `Bundle` and no CA patch. If the `otlp` values change the OTLP export, the `patch-egress` step still puts the OTLP hash on the gateway pod.
+- `egress.trustedCaPem` no longer exists. A render with any `egress` value fails with a message that names this setting.
+- You can also set the bundle with the environment variable `ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP` in `env`. Do not set both: a key in the install file wins over the variable, even an empty key, so the chart refuses both.
+- The `egressTrustBundle` option of an actor is a separate setting. It mounts the trust bundle of the gateway in the actor pod, so a client in the actor trusts the CA of the gateway. This change does not touch it.
+
+To rotate a CA:
+
+1. Add the new CA to the ConfigMap, before the server switches its certificate.
+2. Wait for the kubelet to sync the volume. The gateway loads the new file without a restart.
+3. After the server uses the new certificate, remove the old CA from the ConfigMap.
+
+A change to the ConfigMap does not change the install hash, so no new Job runs and the deploy check does not run again. A running gateway keeps its previous roots if the new file is malformed. At startup, a malformed file stops AgentGateway, and Envoy starts but fails every HTTPS origin (upstream docs). To pick up new public roots after a gateway image change, build the bundle again.
+
+Anyone who holds a CA in the bundle can issue a certificate that the gateway accepts for any host name.
+
+What is verified without a cluster: the render of both profiles, the schema, the refused inputs, that the OTLP hash stays, and that the manifest of the release keeps what the native patch of `ate-setup` replaces (`make test-image`). `make test-integration` installs with a test CA bundle in a ConfigMap. In its kind cluster it then verifies the mount, and that a rotated bundle and a malformed bundle reach the file in the running gateway pod without a restart. It records the time until the rotation arrives. Use `make test-integration-gateway` to check HTTPS requests against private origins before and after rotation. Its mixed bundle includes public roots, but the test contacts only in-cluster origins.
 
 ### OTLP export
 
-Every control plane component reads the ConfigMap `ate-otel-config` with `envFrom`, and `ate-controller` copies it to the worker pods. Upstream v1.0.1 sets the collector address to a service that exists only on GKE. On other clusters, each component then logs `name resolver error: produced zero addresses` all the time.
+Every control plane component reads the ConfigMap `ate-otel-config` with `envFrom`, and `ate-controller` copies it to the worker pods. Upstream v1.1.0 sets the collector address to a service that exists only on GKE. On other clusters, each component then logs `name resolver error: produced zero addresses` all the time.
 
 | Values | Result |
 |---|---|
@@ -253,7 +301,7 @@ Without the address, the OTLP relay of `atelet` and the Envoy tracing of `atenet
 
 `ate-setup` applies `ate-otel-config.yaml` on its own as well as in the base kustomization. The `patch-otel` step therefore builds that file with the patch `27-otel-export` and writes it back. The step fails if a new release changes the upstream address, so that the patch is reviewed again. `make test-image` runs this step on the real release file.
 
-A pod reads `ate-otel-config` only when it starts. The patch `28-otel-restart` therefore puts a hash of the `otlp` values on the pod templates of `ate-api-server`, `ate-controller`, `atenet-router` and `atelet`. A change of the `otlp` values changes the hash, and those pods restart with a rolling update. `ate-setup` applies `atenet-egress` on its own, so the `patch-egress` step puts the same hash on it with the patch `29-otel-restart-egress`. `ate-controller` writes the settings into the worker Deployments. When it restarts, the worker pods roll too, and the actors on them move.
+A pod reads `ate-otel-config` only when it starts. The patch `28-otel-restart` therefore puts a hash of the `otlp` values on the pod templates of `ate-api-server`, `ate-controller`, `atenet-router` and `atelet`. The patches `29-otel-restart-egress` and `31-otel-restart-provider` put the same hash on `atenet-egress` and on `k8s-credential-provider`. Since v1.1.0 the credential provider reads `ate-otel-config` too. `ate-setup` applies its manifest outside the base kustomization, and only if the k8s.io credential provider is selected. The `patch-credential-provider` step fails if that manifest no longer holds the Deployment or no longer reads `ate-otel-config`. The hash holds the `otlp` values only. A change of the policy ConfigMap `k8s-credential-provider-namespace-policy` rolls nothing: the provider rereads the mounted file. Do not set `config.otlpEndpoint`: `ate-setup` then restarts the control plane and the provider on its own. A change of the `otlp` values changes the hash, and those pods restart with a rolling update. `ate-setup` applies `atenet-egress` on its own, so the `patch-egress` step puts the same hash on it with the patch `29-otel-restart-egress`. `ate-controller` writes the settings into the worker Deployments. When it restarts, the worker pods roll too, and the actors on them move.
 
 The agentgateway dataplane (`config.atenet.dataplane: agentgateway`) has its own collector address, which these values do not change. The default dataplane, `envoy`, reads the ConfigMap.
 
@@ -275,7 +323,7 @@ The `substrate-workers` chart renders one WorkerPool in the release namespace. T
 | `pool.name` | the release name | Name of the WorkerPool. The worker pods carry the label `ate.dev/worker-pool=<name>`. |
 | `pool.labels` | `{}` | Labels of the WorkerPool. The `workerSelector` of an actor matches them. |
 | `pool.nodeSelector`, `pool.tolerations` | `{}`, `[]` | Where the worker pods run |
-| `image.tag`, `image.digest` | `v1.0.1` and its digest | The `ateworker-gvisor` image of the release |
+| `image.tag`, `image.digest` | `v1.1.0` and its digest | The `ateworker-gvisor` image of the release |
 | `workers.replicas` | `2` | Number of worker pods |
 | `workers.cpu`, `workers.memory` | `"1"`, `2Gi` | Request and limit of each worker pod |
 | `sandboxClass` | `gvisor` | The only value that the schema accepts |
@@ -313,7 +361,7 @@ Set `observability.enabled` to `true` to render a Prometheus Operator `PodMonito
 - The PodMonitors select the control plane, not the pool. Turn observability on in one release only.
 - The dashboard of the chart, **Agent Substrate**, shows the workers, the actor lifecycle, the snapshots, the router and the API. Two snapshot panels compare a resume from object storage (`latest`) with one from the node (`local`). The second panel shows each phase. Both draw a line at 10 seconds, a typical webhook timeout. The dashboard needs the `app` label that these PodMonitors add. The counts over a long time range are sampled more coarsely, so they can be a few percent low. At 30 days, one measured count was 4 percent low. After a gap in the data, a query compares a counter with its latest value of the 7 days before, or of 1 day for the latency histograms. A series that was away for longer counts its whole value again. That latest value is read in steps of 5 minutes, so after a gap a count can miss, or count twice, up to 5 minutes of events. A series that is away at the start of the range and restarts inside it can read high or low. To leave the dashboard out, set `observability.defaultDashboard` to `false`.
 - The logs dashboard of the chart, **Agent Substrate logs**, reads Loki. It shows errors, a lifecycle timeline for each actor, the restore and checkpoint timing, and the logs of the control plane, the router and its tunnels, egress, the credential provider and the workers. Filter by control plane namespace, pool namespace, component, atespace, actor and text. The pool namespace lists each namespace with a container named `worker`, so narrow it if another app has one. A toggle hides the lines about telemetry that could not be exported. It needs a Loki data source. Each stream needs the labels `namespace`, `pod` and `container`, as the Kubernetes log source of Grafana Alloy sets them. To leave it out, set `observability.logsDashboard` to `false`.
-- Upstream v1.0.1 ships no dashboard. The dashboard ConfigMaps carry the label `grafana_dashboard: "1"`. Change the label name with `observability.dashboardLabel`.
+- Upstream v1.1.0 ships no dashboard. The dashboard ConfigMaps carry the label `grafana_dashboard: "1"`. Change the label name with `observability.dashboardLabel`.
 
 ## Define actors
 
@@ -380,9 +428,9 @@ Then install the chart with the same values file as the actor release, and set `
 | `substrate.namespace` | `ate-system` | The namespace of `ate-api-server` |
 | `image.digest` | all zeros | Digest of the registration image. The all-zero digest never pulls. |
 | `accessBindings` | `[]` | Roles to grant. Each entry has `atespace`, `role` (`viewer` or `editor`) and `members`. The Job adds the members to the access policy of the atespace. It removes nobody, so a revoke is a manual `kubectl ate update access-policy`. A member has the prefix `user:`. |
-| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. The hook deletes them even if actors of another client still use them. Then the atespace is not empty, and it stays. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role, so the chart binds the Job as owner of the atespaces of its actors. `accessBindings` still rejects `owner`. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
-| `waitSeconds` | `900` | How long the Job waits for `ate-api-server` and for the actor ConfigMaps |
-| `backoffLimit`, `activeDeadlineSeconds` | `2`, `1800` | Retries and time limit of the Job |
+| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. After each actor delete, the hook lists the actors again and keeps each template that an actor still uses, such as an actor of another client, an actor with the name of the entry that is still listed, or an actor of another agent whose name shares the first 52 characters. A template-only entry has no actor, so an actor with its name is an actor of another client. Then the atespace is not empty, and it stays. If the list fails, the hook fails and deletes no template. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role, so the chart binds the Job as owner of the atespaces of its actors. `accessBindings` still rejects `owner`. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
+| `waitSeconds` | `900` | The limit of each wait: for `ate-api-server`, for each actor ConfigMap and for each golden snapshot. A wait that times out fails the Job. The wait for a deleting actor uses the same limit, but it holds the actor and the Job goes on. |
+| `backoffLimit`, `activeDeadlineSeconds` | `2`, `1800` | Retries, and the time limit of the whole Job. The limit counts all tries together, and a retry does not reset it. The waits add up, so the Job can stop at the limit before a try ends. Set it above the total of the waits that you expect. |
 | `ttlSecondsAfterFinished` | `86400` | Time before a finished Job is deleted |
 | `job.annotations` | Argo CD `Sync` hook, `BeforeHookCreation`, sync wave `1` | Annotations of the Job. With Helm only, you can set it to `null`, as the integration test does. |
 | `serviceAccount.name` | `""` | Replaces the generated service account name |
@@ -392,16 +440,34 @@ Then install the chart with the same values file as the actor release, and set `
 1. It waits until `ate-api-server` answers.
 2. It waits until each actor ConfigMap holds the expected template name and egress hash.
 3. It creates the atespace, the template and the actor if they are missing.
-4. If an actor uses an older template and is suspended, it moves the actor to the new template. The actor keeps its identity, and its state restarts from the new template.
-5. If the server refuses that move, it deletes the actor and creates it again. The state is lost, and the log says so.
-6. If an actor has crashed, it reverts the actor to its last snapshot, whatever the template. If the server refuses the revert, it deletes the actor and creates it again. The state is lost, and the log says so.
-7. If an actor uses an older template and is in any other state, the actor is busy. The Job leaves it.
-8. It updates the egress policy in place.
-9. It deletes the older templates of the actor.
-10. If an actor has `warm: true` and is suspended, it resumes the actor.
-11. If an actor was busy, the Job fails and names the actor.
+4. If an actor uses an older template, the state of the actor decides the next step (see the table below).
+5. It updates the egress policy in place.
+6. It deletes the older templates of the actor that no actor uses.
+7. If an actor has `warm: true` and is suspended, it resumes the actor.
+8. If an actor was busy or held, the Job fails and names the actor and the reason.
 
-For a template-only entry, the Job does these steps instead of steps 3 to 10:
+A sync never deletes an actor. Only `unregister` deletes actors, and only those of its own plan. A held or busy actor keeps its state, its template and its egress policy, and the Job leaves its templates alone. The Job reads an actor again after each refusal and each change of state, so it does not act on a read that an earlier step made old. Each step reads the live state first, so a retry is safe. The Job goes on with the other actors and the bindings when it holds an actor, and fails at the end with the reason for each. A wait for a deleting actor that times out holds the actor. After the first such timeout, later waits check once, so one stuck cluster adds one wait to the run. An Aborted answer means another operation holds the actor: the Job reads the actor again and tries again, up to 5 reads for each actor. A read of the egress policy that fails, other than NotFound, fails the Job.
+
+A race remains between the last read and the revert. `kubectl ate revert actor` in Substrate v1.1.0 has no flag for a version or uid guard, although the API accepts one, and the server accepts a revert from the running state too. If another client resumes a crashed actor after the Job has read it and before the revert arrives, the revert discards that running execution. To avoid this, take one of these steps before you sync while an actor is crashed:
+
+1. Stop or pause the clients that can resume the actor, such as a webhook sender or a wake-up job.
+2. Or revert the actor yourself once, with a client that sets the version guard, and then sync.
+
+The Job cannot set the guard until `kubectl ate` exposes it.
+
+| State of the actor | What the Job does | If it cannot |
+|---|---|---|
+| Missing | Creates it. | Fails with the server error. |
+| No state, `ACTOR_STATE_UNSPECIFIED` or a state that this release does not know | Holds the actor before it looks at the template, also when the template is current. It makes no egress update and no cleanup. | Run `kubectl ate get actor <name> -a <atespace> -o json`, then sync again. |
+| Suspended, older template | Moves it in place. It keeps its identity and volumes, and its memory restarts from the new template. | If the server refuses the move, the Job reads the actor again. If it runs now, it is busy. If it is still suspended, the Job holds it with its state and template. Read the server message in the log. Keep the old template in the values until the owner of the actor decides. |
+| Crashed | Reverts it, keeping the latest durable snapshot if one exists, then reads it again. If its template is older, it then moves the actor as above. | If the server refuses the revert, the Job reads the actor again. If another client has reverted it, the Job goes on. If it is still crashed, the Job holds it. Read the server message in the log. |
+| Reverting | Calls the revert again. The server finishes a request that an earlier run or client left in this state. Waiting alone never finishes it. Then the Job reads the actor again. | If the server refuses, the Job reads the actor again, and holds it if it is still reverting. |
+| Deleting | Waits until the delete is done, then creates the actor. The Job sends no delete. | If the delete is not done after `waitSeconds`, the Job holds the actor. If an operator or an interrupted `unregister` started the delete, run the same delete again by hand, then sync. |
+| Running, resuming or suspending, with an older template | Leaves it. This is a busy actor. | Suspend it, or wait until it suspends, and sync again. |
+
+The Job deletes an older template only when no actor of the same atespace uses it. The check lists the actors of the atespace of the entry. It does not list other atespaces, because the Job holds roles in the atespaces of its own entries and the chart does not widen them for this check. An actor of another atespace that uses a template of this atespace is not seen. The server runs a golden actor for each template, in the atespace of the template, and names it after the uid of the template. The Job does not count that actor as a user, and counts every other actor, also when its name is close to a uid. If the list gives no uid, the Job counts every actor.
+
+For a template-only entry, the Job does these steps instead of steps 3 to 7:
 
 1. It creates the atespace and the template if they are missing.
 2. It waits until the server has built the golden snapshot of the template. If the build failed, the Job fails and shows the error.
@@ -411,7 +477,7 @@ A webhook sender gives up after about 10 seconds, and the first start of an acto
 
 A template is immutable, so its name carries a hash of the actor fields that make the template and the snapshot location. `warm`, `templateOnly` and `egress` are not part of it. A change to the image, command, environment, resources, worker selector or probe gives a new template. A change to the egress rules does not: the policy changes in place. `make test-contract` fails if the two charts compute different names.
 
-If an actor was busy, suspend it and sync again. The default values set Argo CD hook annotations, so Argo CD runs the Job on every sync. The Kubernetes TTL controller deletes a finished Job after `ttlSecondsAfterFinished` (default 86400 seconds).
+If an actor was busy, suspend it and sync again. If an actor was held, read the reason in the log. The default values set Argo CD hook annotations, so Argo CD runs the Job on every sync. The Kubernetes TTL controller deletes a finished Job after `ttlSecondsAfterFinished` (default 86400 seconds).
 
 ### Access of the Job
 
@@ -458,12 +524,12 @@ When upstream publishes a release, Renovate opens one pull request named `substr
 - `SUBSTRATE_TAG` and `SUBSTRATE_COMMIT` in the install Dockerfile and the integration test counter Dockerfile.
 - `SUBSTRATE_TAG`, the two `kubectl-ate` URLs and their SHA256 checksums in the registration Dockerfile. Renovate takes the checksums from the files of the release.
 - `substrate.version` of `substrate-install`.
-- `appVersion` of the three charts that have one.
+- `appVersion` of the two charts that have one.
 
-Renovate does not change the worker image of `substrate-workers`. That image is a value that you set.
+Renovate does not change the worker image of `substrate-workers`. In the same pull request, set `image.tag` to the new release and `image.digest` to the digest of that tag. To read it, run `docker buildx imagetools inspect ghcr.io/agent-substrate/substrate/ateworker-gvisor:<tag>`. `make test-release-pins` fails while any pin names another release. `make verify-release-upstream` checks the pins against the upstream tag, the release files and the worker image in the registry.
 
 1. Read the release notes of the new release.
-2. Wait for the CI jobs `image` and `integration`. The `image` job applies every patch to the manifests of the new release. A patch fails the build if upstream moved what it patches. The job also fails if the `kubectl-ate` binary is not the release and commit of the install image.
+2. Wait for the CI jobs `commit`, `image` and `integration`. The `image` job applies every patch to the manifests of the new release. A patch fails the build if upstream moved what it patches. The job also fails if the `kubectl-ate` binary is not the release and commit of the install image.
 3. Merge the pull request.
 4. After the `publish` job pushes the new images, read their digests (see [Images](#images)).
 5. Follow the steps below to move a cluster to the new release.
@@ -480,32 +546,79 @@ The inputs of the install Job change, so a new Job runs. The new release rolls t
 
 To lose no work, run step 0 first. If an actor is running, suspend it with a synchronous snapshot: `kubectl ate suspend actor <name> -a <atespace> --mode=sync`. A suspended actor does not crash on the roll.
 
-If an actor crashes, the registration Job reverts it to its last snapshot. The actor keeps its identity and its volumes. Work since that snapshot is lost. Do not change `postgres.storage` on an installed cluster.
+In a shared atespace, give each actor and template-only entry a unique prefix within the first 52 characters. Cleanup matches that prefix and can remove unused templates with the same prefix.
+
+If an actor crashes, the registration Job reverts it. The actor keeps its identity, volumes and latest durable snapshot, if any. A successful revert does not guarantee a snapshot exists. Work since the last durable snapshot is lost. Do not change `postgres.storage` on an installed cluster.
+
+### Move from `egress.trustedCaPem`
+
+The native setting is made for a clean install. This chart does not move a running install in place, and nothing here promises that it can. An earlier chart version made the CA input `egress.trustedCaPem`. The current chart removes it and fails the render if it finds it.
+
+If a cluster uses `egress.trustedCaPem`, keep it on the earlier chart version and the earlier release pins. Do not upgrade until you have provisioned the replacement:
+
+1. Create a new ConfigMap in `ate-system` with the public roots and your CA, in the key `ca.crt`. Give it a name that is not `egress-ca-bundle`. Build it on its own, for example with a second trust-manager `Bundle` that has another name.
+2. Verify that the key holds only PEM certificates, and that it holds the public roots as well as your CA.
+3. Remove `egress.trustedCaPem` from the values and set `config.atenet.egress.upstreamCABundleConfigMap` to the new ConfigMap.
+4. Run `helm upgrade`.
+
+Warning: the earlier chart made a trust-manager `Bundle` and a ConfigMap, both named `egress-ca-bundle`, and a patch that mounted that ConfigMap in the gateway. If you delete the `Bundle` or the ConfigMap before the gateway has a new roots file, a new gateway pod cannot start, because its volume is missing. Helm can remove the `Bundle` when the upgrade no longer renders it. So the replacement must exist and be verified first. Delete the old `Bundle` and ConfigMap only after the gateway pod runs with the new bundle.
+
+If the install Job fails:
+
+1. Read the log of the Job. If the check of `ate-setup` named the ConfigMap, fix the ConfigMap. The check runs before `ate-setup` applies anything, so the running control plane is unchanged.
+2. Run `helm upgrade` again with the same values.
+3. If the Job failed after it applied the gateway, the gateway has only the public roots until a good run. Requests to servers behind your CA fail with a 503. Fix the cause and run `helm upgrade` again.
+4. If you must restore the earlier state at once, run `helm rollback` to the earlier revision. This path is not verified here.
 
 ## Checks
 
 | Command | Where | What it verifies |
 |---|---|---|
 | `make test-commit` | the kube-devenv image | YAML lint, chart lint and render with `kubeconform`, unit tests, the registration script against stubs, the template name contract, the `examples/onprem/` values and a secret scan |
-| `make test-image` | a host with Docker, `helm` and `awk` | Builds the install image and applies the patches to the real release manifests: the credential provider patch, the storage profile of each `ci` values file, the atelet SELinux patch, the Postgres sizing and the `patch-egress` step |
+| `make test-image` | a host with Docker, `helm` and `awk` | Builds the install image and applies the patches to the real release manifests: the credential provider patch, the storage profile of each `ci` values file, the atelet SELinux patch, the Postgres sizing, the `patch-egress` step and the `patch-credential-provider` step |
 | `make test-image-registration` | a host with Docker | Builds the registration image, runs its tools and verifies the release and commit of `kubectl-ate` |
-| `make test-integration` | a host with Docker, `kubectl`, `helm`, `jq` and `curl` | The full lifecycle on kind |
+| `make test-integration` | a host with Docker, `kubectl`, `helm`, `jq`, `curl` and `openssl` | The full lifecycle on kind, including the snapshot steps |
+| `make test-integration-policy-reload` | the same as `make test-integration` | Manual. Installs on kind with the credential provider, and verifies the reload of its policy file. It stops after that and skips the worker pool, the actor and the snapshot steps |
+| `make test-integration-gateway` | the same as `make test-integration` | Manual. Sends requests from a probe actor through the installed gateway to check credential injection, denial, malformed policies and TLS trust. See [the test procedure](docs/release-v1.1.0.md#the-data-plane-through-the-gateway) |
+| `make test-upstream-provider-reload` | a host with Docker and the network | Manual. Runs the reload tests of the credential provider from the source of the pinned release, in the pinned Go image. They check the grant, the refusal, a malformed file and a missing file. They call the authorizer in process |
 
-CI runs all four. The render checks do not prove that an install works.
+CI runs `make test-commit`, `make test-image`, `make test-image-registration`, `make verify-release-upstream` and `make test-integration`. The three manual targets, `make test-integration-policy-reload`, `make test-integration-gateway` and `make test-upstream-provider-reload`, are not in CI and not in `make test-commit`. The render checks do not prove that an install works.
 
-`tests/egress-ca/test-image.sh` is the `patch-egress` part of `make test-image`. It renders the step with a test CA and runs it in the install image on the real `atenet-egress.yaml`. It verifies three things:
+`tests/otel-provider/test-image.sh` is the `patch-credential-provider` part of `make test-image`. It runs the step in the install image on the real `k8s-credential-provider.yaml`. It verifies that the hash lands on the Deployment, that it follows the `otlp` values only, that the policy mount stays, and that the step fails with its message if the manifest drops the Deployment or the `envFrom`.
 
-- The bundle is mounted, and the marker `#ATE_EGRESS_INJECT_FLAGS` stays once, at the indent of the flags.
-- The markers and placeholders that `ate-setup` replaces later are still there.
-- The step fails, and leaves the manifest unchanged, if the manifest no longer reads the CA file or the marker is missing.
+`tests/egress-ca/test-image.sh` is the `patch-egress` part of `make test-image`. It renders the step with an OTLP setting and the native bundle, and runs it in the install image on the real `atenet-egress.yaml`. It verifies four things:
+
+- The OTLP hash lands on the gateway once, and the marker `#ATE_EGRESS_INJECT_FLAGS` stays once, at the indent of the flags.
+- The markers and placeholders that `ate-setup` replaces later are still there, and so are the upstream validation file `sds-egress-upstream-validation.yaml` and the `envoy` container that the native bundle patch of `ate-setup` replaces.
+- The kinds of the manifest and the root file name do not change.
+- The step fails, and leaves the manifest unchanged, if the marker is missing.
+
+The test does not mount a bundle and does not run the patch of `ate-setup`. `make test-integration` covers the mount.
+
+`make test-ready-pod` tests the filter that the integration test uses to pick one pod of the gateway or the credential provider. `make test-policy-status` tests the filter that reads the status page of the provider. `make test-integration-overlay` verifies that the opt-in values turn the provider on and the ordinary values keep it off. `make test-integration-isolation` runs `tests/integration/run.sh` with fake `docker` and `kind` programs, and verifies that it refuses a cluster or registry name that is in use and deletes only what it created. These four run in `make test-commit`. The first three need only `jq` and `helm`. The last needs only `bash`.
 
 ### Integration test
 
 `make test-integration` builds the images, starts a local registry and a one-node kind cluster, and runs the charts. Set `KEEP_CLUSTER=1` to keep the cluster after the run. The files are in `tests/integration/`.
 
+The run creates one kind cluster and one registry container, and deletes only those. If the cluster name or the registry name is in use, or if `docker ps` fails, the run stops at the start and changes nothing. The run owns the registry from the moment `docker create` gives its id, and removes it by that id. It owns the cluster only after `kind create` succeeds and exactly one node container carries the label of the cluster. If `kind create` fails, the run deletes and diagnoses nothing by the cluster name, because a late collision looks like a partial create. Kind removes what it created on a failure, but a node container may remain. Remove a leftover node only if you can confirm this run created it. At the end, the run deletes the cluster only if the label still names the node that it recorded. If the label shows another node, or docker fails, it skips the deletion and says so. The ordinary run uses the name `substrate-int`. The policy run uses `substrate-int-policy`, so the two do not collide. Set `KIND_CLUSTER_NAME` to use another name. A cluster that you kept with `KEEP_CLUSTER=1` blocks the next run with the same name until you delete it. The harness does download kind and pull public images during the builds, and it creates synthetic test credentials for the object store in its own cluster. The `make test-integration-isolation` mocks cover the refusal, the failed lookup, the failed create, a late collision, a replaced node and the cleanup. A small gap stays: `kind delete cluster` takes a name, so a cluster that replaces the node between the check and the call is still deleted. It needs `docker`, `kubectl`, `helm`, `jq`, `curl` and `openssl`, and it stops at the start if one is missing.
+
+`make test-integration-policy-reload` is the manual mode. It uses the same harness and private kubeconfig, with its own cluster name, and adds the values of `tests/integration/credential-provider-values.yaml`, which turn the bundled credential provider on. The install and the native CA step run first. Then it selects one provider pod and reads its `/statusz` page through a port-forward on a random local port. It then:
+
+1. Verifies that the policy starts empty.
+2. Grants `policy-probe-ns` to the atespace `policy-probe` in the policy ConfigMap, and waits until the page shows the grant.
+3. Writes a malformed policy, and waits until the page shows the error and still shows the grant.
+4. Writes an empty policy, and waits until the grant is gone and the error is clear.
+5. After each change, verifies that the pod has the same uid and restart count.
+
+It logs the seconds until each change shows. The policy steps use synthetic names, create no Secret and send no request. They read only the status page of the provider, through the port-forward. They do not use an external endpoint. The harness around them does what the section above says. The mode stops after the policy steps, so the worker pool, the actor registration, the suspend and resume, and the snapshot steps do not run in it. Only `make test-integration` covers snapshot restore. It leaves the provider off.
+
+What this mode does not verify: a refused or allowed credential request through the gateway. The provider accepts only the identity of the gateway, and the sample actor makes no request through it. The Go tests of the release cover the grant, the refusal, the malformed file and the missing file, and `make test-upstream-provider-reload` runs them. Those tests call the authorizer in process on a file that they swap. They send no gRPC call and use no mTLS, no gateway and no projected ConfigMap volume. The time that the run reports includes the polling of the status page, which makes the provider reread the file.
+
 It verifies:
 
 - The install with the `s3-compatible` profile and RustFS, and a repeat install that changes nothing. The test creates `ate-system` first and sets `createNamespace: false`. Only the unit tests cover `createNamespace: true`.
+- The native CA bundle of the egress gateway, on one gateway pod that the test selects: the mount, the projected file after a rotation, and the file after a malformed update. The pod must stay the same. The test does not verify what Envoy trusts, so it asserts no rejection of a malformed bundle by Envoy. It writes the Envoy log to the log directory.
 - A worker pool, and the SELinux admission policy on the worker pods. kind does not enforce SELinux, so the test verifies only the patch.
 - The registration of one actor, and a repeat run that changes nothing.
 - Resume, suspend and a restore from RustFS after the node-local snapshot is dropped. The snapshot uploads as a multipart object.
@@ -526,9 +639,8 @@ Each workaround, the upstream issue behind it, and what to remove when the issue
 | Patch `20-storage-profile` | The default backend is GCS, and the settings repeat in each container | #3668, #2378 | The patch |
 | Placeholders for `gcp.projectID` and `storage.transferGSAName`, and `context` | `ate-setup` treats a cluster that is not kind as GCS | #3651 (not verified) | The placeholders |
 | Patch `25-atelet-selinux` and the worker admission policy | The pods run as `container_t` and cannot write `/var/lib/ate` | #3597 | Both `selinux` switches |
-| Patches `27-otel-export`, `28-otel-restart` and `29-otel-restart-egress`, and the `patch-otel` step | The default OTLP address exists only on GKE, and `config.otlpEndpoint` cannot turn the export off | #1258 | The patches, the step and the `otlp` values |
+| Patches `27-otel-export`, `28-otel-restart`, `29-otel-restart-egress` and `31-otel-restart-provider`, the steps `patch-otel`, `patch-egress` and `patch-credential-provider`, the build files `otel-build`, `egress-build` and `provider-build`, and the checks `tests/egress-ca/test-image.sh` and `tests/otel-provider/test-image.sh` | The default OTLP address exists only on GKE, and `config.otlpEndpoint` cannot turn the export off | #1258 | The patches, the step and the `otlp` values |
 | Patch `30-postgres-sizing` and the `patch-postgres` step | Upstream hardcodes the Postgres sizing | #3167, #3168 | The patch, the step and the `postgres` values |
-| Patch `26-egress-trusted-ca` and the trust-manager Bundle | The egress gateway reads one fixed CA file, so it trusts the public roots only | #2684, #3648 | The patch, the Bundle and `egress.trustedCaPem` |
 | The stub `PodMonitoring` CRD | The manifests hold a `PodMonitoring` object, and `ate-setup` stops without the CRD | #2589 | The stub |
 | PodMonitors in `substrate-workers` | Upstream ships only the GKE `PodMonitoring` kind | #2589 | The PodMonitors |
 | gVisor class only | microVM assets need a cloud CLI outside kind | none known | `sandboxClasses: gvisor` in the chart |
@@ -540,7 +652,7 @@ Each workaround, the upstream issue behind it, and what to remove when the issue
 | The Job is a bootstrap owner and passes its own token. It also grants `viewer` and `editor` roles | `kubectl ate` falls back to the shared `ate-client` account, and the access policy has no declarative form | none known | The bootstrap owner entry, and the role list of the schema |
 | The Role covers every pod in `ate-system` | Port-forward RBAC cannot name a pod | none known | The Role |
 | `--preview` in the registration Job | Each template names a snapshot location, which is a preview feature | none known | The flag |
-| The access bindings of the registration Job | Substrate v1.0.1 has no declarative access policy | none known | The `accessBindings` value |
+| The access bindings of the registration Job | Substrate v1.1.0 has no declarative access policy | none known | The `accessBindings` value |
 | The `examples/onprem/` values and the cluster requirements page | Upstream ships no profile for self-managed clusters | #1782 (not verified) | The examples |
 | RustFS with large multipart uploads, verified with one multipart snapshot only | Large sparse uploads can fail | #3921 (not verified) | The note, once a check covers 64 to 128 MiB and parallel uploads |
 

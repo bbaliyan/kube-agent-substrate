@@ -10,8 +10,8 @@ pool:
 # The worker image. The tag names the Substrate release and must match the control plane.
 image:
   repository: ghcr.io/agent-substrate/substrate/ateworker-gvisor
-  tag: v1.0.1
-  digest: sha256:fd0c6a46d6c69d485856171e632906e774594bea9d00011a4d7038be3e084a2a
+  tag: v1.1.0
+  digest: sha256:f2743fde2cf0a479ea4e0e058c62e4a3ca6ac09b3054384c1b3ce34aced9f6ca
 
 # Sizing of the pool. Set it for each cluster.
 # A worker needs room beside the control-plane pods on the same nodes: the nodes must

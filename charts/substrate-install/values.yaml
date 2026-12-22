@@ -2,7 +2,7 @@ substrate:
   # The release to install. The install image carries the checkout of this tag.
   # Change it together with image.digest. The image is pulled by digest.
   # renovate: datasource=github-tags depName=agent-substrate/substrate
-  version: v1.0.1
+  version: v1.1.0
   # Holds every control plane image the release publishes.
   imageRepository: ghcr.io/agent-substrate/substrate
 
@@ -21,6 +21,13 @@ config:
   rolloutTimeout: 5m0s
   atenet:
     dataplane: envoy
+    # To trust a private CA on the egress gateway, name a ConfigMap in ate-system, as NAME or NAME/KEY
+    # (default key ca.crt). Its PEM bundle replaces the roots of the gateway, so it must hold the public roots
+    # too. ate-setup refuses a missing or malformed bundle. Create the ConfigMap before the install.
+    # See the README, section Trust a private CA on the egress gateway. Do not also set the environment variable
+    # ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP: a key in this file wins, so the chart refuses both.
+    # egress:
+    #   upstreamCABundleConfigMap: egress-roots
   # Optional: set storage.snapshotLocation to s3://<storage.bucket> or a prefix
   # inside that bucket. The chart derives s3://<storage.bucket>/ by default.
 
@@ -51,7 +58,7 @@ storage:
         accessKeyRemoteKey: ""
         secretKeyRemoteKey: ""
 
-# The bundled control plane Postgres. Upstream v1.0.1 hardcodes these numbers
+# The bundled control plane Postgres. Upstream v1.1.0 hardcodes these numbers
 # in manifests/ate-install/postgres/postgres.yaml, and the chart patches them
 # before the deploy (see the README). The defaults are the upstream numbers.
 postgres:
@@ -78,14 +85,6 @@ selinux:
   enabled: false
   type: spc_t
   level: ""
-
-# The egress gateway ends the TLS of an actor and starts it again toward the real server. It checks the
-# certificate of that server against one file, which holds the public roots only. A server behind a private
-# CA fails with a 503 (upstream_failure TLS_error). Set the PEM of that CA in trustedCaPem. A trust-manager
-# Bundle then makes a bundle of the default roots and your CA, and a patch mounts it over the file.
-# It needs trust-manager with its default CA package. Empty changes nothing.
-egress:
-  trustedCaPem: ""
 
 # TODO(agent-substrate/substrate#1258): delete these values, and the rest of the OTLP workaround, when upstream fixes
 # its default OTLP address. See the workaround ledger in the README.

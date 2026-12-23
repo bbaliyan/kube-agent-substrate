@@ -122,7 +122,12 @@ rules:
 {{- with .prefix }}
         prefix: {{ . | quote }}
 {{- end }}
-        credentialUri: {{ .credentialUri }}
+{{- with .credentialUri }}
+        credentialUri: {{ . }}
+{{- end }}
+{{- with .actorJwt }}
+        actorJwt: {{ toJson . }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -141,7 +146,10 @@ rules:
 {{- fail (printf "egress rule for %s: the header %s is set more than once" (join "," $.hostnames) .header) -}}
 {{- end -}}
 {{- $_ := set $seen $name true -}}
-{{- $header := dict "header" .header "credentialUri" .credentialUri -}}
+{{- $header := dict "header" .header -}}
+{{- with .credentialUri }}{{- $_ := set $header "credentialUri" . -}}{{- end -}}
+{{- /* The server returns an int64 as a string. With a number here, the registration Job finds a difference and updates the policy on every run. */ -}}
+{{- with .actorJwt }}{{- $_ := set $header "actorJwt" (dict "audiences" .audiences "expirationSeconds" (.expirationSeconds | int64 | toString)) -}}{{- end -}}
 {{- with .prefix }}{{- $_ := set $header "prefix" . -}}{{- end -}}
 {{- $headers = append $headers $header -}}
 {{- end -}}

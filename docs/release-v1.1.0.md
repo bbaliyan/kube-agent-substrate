@@ -111,7 +111,8 @@ It verifies:
 - An origin of an untrusted CA gets 503, and the gateway log gives `CERTIFICATE_VERIFY_FAILED`.
 - A rotation of the bundle from one CA to another moves the trust from one origin to the other.
 - A bundle of the public roots and two private CAs trusts both origins, and still refuses the third.
-- No log of the gateway, the provider, the router, `atelet` or the workers holds the credential.
+- A request with the header reaches the origin with an actor token in its place. The signature verifies against the key set of the issuer, and the subject, the audience and the lifetime are correct. A request without the header gets no token.
+- No log of the gateway, the provider, the router, `atelet` or the workers holds the credential or the actor token.
 
 Run it on a host with Docker, `kubectl`, `helm`, `jq`, `curl` and `openssl`:
 
@@ -121,7 +122,7 @@ Run it on a host with Docker, `kubectl`, `helm`, `jq`, `curl` and `openssl`:
 The test does not cover:
 
 - A real publicly signed origin. The mixed bundle holds the public roots, but no request leaves the cluster.
-- Credential injection over cleartext HTTP, token exchange and actor JWTs. The upstream suite `egresscredinject` covers them.
+- Credential injection over cleartext HTTP and token exchange. The upstream suite `egresscredinject` covers them.
 - A change of the value of the Secret.
 - The AgentGateway data plane, and arm64 unless the host is arm64.
 

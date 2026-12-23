@@ -186,6 +186,54 @@ expect_untrusted "$origin_untrusted"
 gateway_unchanged || fail "the gateway pod $gateway changed during the trust steps"
 log "gateway pod $gateway ($gateway_uid) did not restart"
 
+step "Verify the actor token: signature, claims, and no token without the header"
+expect 120 "a request without the header reaches origin-b" fetch_status "$origin_b" 200
+jq -e '(.body | fromjson).headers | has("Authorization") | not' <<<"$answer" >/dev/null || fail "the gateway added a token that the actor did not ask for"
+expect 120 "origin-b answers a request with the header" enforced fetch_status "$origin_b" 200 "$placeholder"
+actor_token="$(jq -r '(.body | fromjson).headers.Authorization | ltrimstr("Bearer ")' <<<"$answer")"
+[ "Bearer $actor_token" != "$placeholder" ] || fail "origin-b received the value of the actor"
+IFS=. read -r jwt_header jwt_payload jwt_signature <<<"$actor_token"
+[ -n "$jwt_signature" ] || fail "origin-b received no JWT"
+
+issuer_document() { kubectl get --raw "/api/v1/namespaces/ate-system/services/https:idp:443/proxy$1"; }
+base64url_decode() {
+  local value="${1//-/+}"
+  value="${value//_//}"
+  while [ $((${#value} % 4)) -ne 0 ]; do value+="="; done
+  openssl base64 -d -A <<<"$value"
+}
+base64url_hex() { base64url_decode "$1" | od -An -v -tx1 | tr -d ' \n'; }
+# openssl reads neither a JWK nor the raw signature of a JWT, so both become DER first.
+to_der() { openssl asn1parse -genconf /dev/stdin -noout -out "$1"; }
+signature_verifies() { printf '%s' "$1" | openssl dgst -sha256 -verify "$tmp/jwt-key.pem" -signature "$tmp/jwt-signature.der" >/dev/null 2>&1; }
+
+issuer="$(issuer_document /.well-known/openid-configuration | jq -r .issuer)" || fail "no discovery document"
+key="$(issuer_document /openid/v1/jwks | jq -c --arg kid "$(base64url_decode "$jwt_header" | jq -r .kid)" '.keys[] | select(.kid == $kid and .alg == "ES256")')"
+[ -n "$key" ] || fail "the issuer publishes no ES256 key for the token"
+to_der "$tmp/jwt-key.der" <<EOF
+asn1=SEQUENCE:key
+[key]
+algorithm=SEQUENCE:algorithm
+point=FORMAT:HEX,BITSTRING:04$(base64url_hex "$(jq -r .x <<<"$key")")$(base64url_hex "$(jq -r .y <<<"$key")")
+[algorithm]
+type=OID:id-ecPublicKey
+curve=OID:prime256v1
+EOF
+openssl pkey -pubin -inform DER -in "$tmp/jwt-key.der" -out "$tmp/jwt-key.pem"
+signature_hex="$(base64url_hex "$jwt_signature")"
+to_der "$tmp/jwt-signature.der" <<EOF
+asn1=SEQUENCE:signature
+[signature]
+r=INTEGER:0x${signature_hex:0:64}
+s=INTEGER:0x${signature_hex:64}
+EOF
+signature_verifies "$jwt_header.$jwt_payload" || fail "the signature of the token does not verify against the issuer"
+! signature_verifies "$jwt_header.${jwt_payload}x" || fail "the signature check accepts a changed token"
+base64url_decode "$jwt_payload" | jq -e --arg iss "$issuer" --arg aud "https://$origin_b" '
+  .iss == $iss and .sub == "actor/egress/egress-probe" and .aud == [$aud] and .exp - .iat == 300 and .exp > now
+' >/dev/null || fail "the token has other claims than the policy asks for"
+log "$origin_b received a token of $issuer for actor/egress/egress-probe that verifies, in place of the value of the actor"
+
 step "Verify that no log holds the credential"
 # The logs stay in a variable and the match is a shell builtin: no file and no command argument holds the credential.
 scan_log() {
@@ -195,6 +243,7 @@ scan_log() {
     .status.containerStatuses | length > 0 and all(.[]; .restartCount == 0)
   ' >/dev/null || fail "cannot verify complete logs for $2 after a restart or missing status"
   [[ "$content" != *"$token"* ]] || fail "a log of $2 holds the credential"
+  [[ "$content" != *"$actor_token"* ]] || fail "a log of $2 holds the actor token"
 }
 scan_pods() {
   local namespace="$1" pods pod

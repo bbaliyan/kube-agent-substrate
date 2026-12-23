@@ -37,7 +37,9 @@
           "maxItems": 16,
           "items": { "$ref": "#/definitions/credentialHeader" }
         }
-      }
+      },
+      "if": { "properties": { "protocol": { "const": "tlsPassthrough" } } },
+      "then": { "properties": { "credential": false, "credentials": false } }
     },
     "credentialHeader": {
       "type": "object",
@@ -45,8 +47,12 @@
       "required": ["header"],
       "oneOf": [{ "required": ["credentialUri"] }, { "required": ["actorJwt"] }],
       "properties": {
-        "header": { "type": "string", "minLength": 1 },
-        "prefix": { "type": "string" },
+        "header": {
+          "type": "string",
+          "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+          "not": { "pattern": "^[Hh][Oo][Ss][Tt]$" }
+        },
+        "prefix": { "type": "string", "pattern": "^[ -~]*$" },
         "credentialUri": { "type": "string", "pattern": "^ate-secret://.+" },
         "actorJwt": {
           "type": "object",
@@ -58,7 +64,7 @@
               "minItems": 1,
               "maxItems": 16,
               "uniqueItems": true,
-              "items": { "type": "string", "minLength": 1, "maxLength": 512 }
+              "items": { "type": "string", "maxLength": 512, "pattern": "^[ -~]+$" }
             },
             "expirationSeconds": { "type": "integer", "minimum": 300, "maximum": 3600 }
           }

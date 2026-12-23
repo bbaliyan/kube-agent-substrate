@@ -56,17 +56,19 @@ probe_fetch() {
   [ -z "${2:-}" ] || args+=(--data-urlencode "header=Authorization:$2")
   curl -sS -m 40 -G "${args[@]}" "http://127.0.0.1:$proxy_port/fetch"
 }
-# Status of the last fetch, and its transport error if it had one. Never the body.
 answer=
-last_status() { jq -r '"status=\(.status // "none") tls=\(.tls_handshake // "none") error=\(.error // "none")"' <<<"$answer" 2>/dev/null || echo "no JSON"; }
+# A pipe and not a here-string: bash can write a here-string to a temporary file.
+answer_jq() { printf '%s' "$answer" | jq "$@"; }
+# Status of the last fetch, and its transport error if it had one. Never the body.
+last_status() { answer_jq -r '"status=\(.status // "none") tls=\(.tls_handshake // "none") error=\(.error // "none")"' 2>/dev/null || echo "no JSON"; }
 fetch_status() {
   answer="$(probe_fetch "$1" "${3:-}")" || return 1
-  [ "$(jq -r '.status // ""' <<<"$answer")" = "$2" ]
+  [ "$(answer_jq -r '.status // ""')" = "$2" ]
 }
 # The origin got the injected credential and not the value of the actor.
 fetch_injected() {
   answer="$(probe_fetch "$origin_a" "$placeholder")" || return 1
-  EXPECTED="Bearer $token" jq -e '.status == "200" and ((.body | fromjson).headers.Authorization == env.EXPECTED)' <<<"$answer" >/dev/null 2>&1
+  EXPECTED="Bearer $token" answer_jq -e '.status == "200" and ((.body | fromjson).headers.Authorization == env.EXPECTED)' >/dev/null 2>&1
 }
 expect() {
   local seconds="$1" what="$2"
@@ -81,7 +83,7 @@ expect() {
 # caller retries. Any other result than the wanted one is wrong enforcement and stops the run.
 enforced() {
   "$@" && return 0
-  case "$(jq -r '.status // ""' <<<"$answer" 2>/dev/null)" in "" | 503) return 1 ;; esac
+  case "$(answer_jq -r '.status // ""' 2>/dev/null)" in "" | 503) return 1 ;; esac
   fail "wrong enforcement by the gateway: $(last_status)"
 }
 # Set by apply_policy. Empty before the first change of the policy.
@@ -101,7 +103,7 @@ expect_allowed() {
 step "Verify credential injection: deny before the grant, allow, revoke and malformed policy, on one provider pod"
 # The route works before any grant: a request without the header needs no credential.
 expect 300 "a request without the header reaches origin-a" fetch_status "$origin_a" 200
-jq -e '(.body | fromjson).headers | has("Authorization") | not' <<<"$answer" >/dev/null || fail "the gateway added a header that the actor did not send"
+answer_jq -e '(.body | fromjson).headers | has("Authorization") | not' >/dev/null || fail "the gateway added a header that the actor did not send"
 watch_provider egress egress-secrets
 grant=$'policies:\n- atespace: egress\n  allowedNamespaces: [egress-secrets]\n'
 revoke=$'policies: []\n'
@@ -142,7 +144,7 @@ certificate_refused() {
     gateway_log_has_refusal "$1" "$2"
     return
   fi
-  [ -z "$(jq -r '.status // ""' <<<"$answer" 2>/dev/null)" ] || fail "unexpected response from untrusted $1: $(last_status)"
+  [ -z "$(answer_jq -r '.status // ""' 2>/dev/null)" ] || fail "unexpected response from untrusted $1: $(last_status)"
   return 1
 }
 # The gateway refuses the certificate of the origin, and its log gives that reason.
@@ -188,27 +190,31 @@ log "gateway pod $gateway ($gateway_uid) did not restart"
 
 step "Verify the actor token: signature, claims, and no token without the header"
 expect 120 "a request without the header reaches origin-b" fetch_status "$origin_b" 200
-jq -e '(.body | fromjson).headers | has("Authorization") | not' <<<"$answer" >/dev/null || fail "the gateway added a token that the actor did not ask for"
+answer_jq -e '(.body | fromjson).headers | has("Authorization") | not' >/dev/null || fail "the gateway added a token that the actor did not ask for"
 expect 120 "origin-b answers a request with the header" enforced fetch_status "$origin_b" 200 "$placeholder"
-actor_token="$(jq -r '(.body | fromjson).headers.Authorization | ltrimstr("Bearer ")' <<<"$answer")"
-[ "Bearer $actor_token" != "$placeholder" ] || fail "origin-b received the value of the actor"
-IFS=. read -r jwt_header jwt_payload jwt_signature <<<"$actor_token"
-[ -n "$jwt_signature" ] || fail "origin-b received no JWT"
-
-issuer_document() { kubectl get --raw "/api/v1/namespaces/ate-system/services/https:idp:443/proxy$1"; }
 base64url_decode() {
   local value="${1//-/+}"
   value="${value//_//}"
   while [ $((${#value} % 4)) -ne 0 ]; do value+="="; done
-  openssl base64 -d -A <<<"$value"
+  printf '%s' "$value" | openssl base64 -d -A
 }
+authorization="$(answer_jq -r '(.body | fromjson).headers.Authorization')"
+[ "$authorization" != "$placeholder" ] || fail "origin-b received the value of the actor"
+[[ "$authorization" =~ ^Bearer\ [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] || fail "origin-b received no JWT after the prefix"
+actor_token="${authorization#Bearer }"
+jwt_signature="${actor_token##*.}"
+jwt_signed="${actor_token%.*}"
+jwt_payload="${jwt_signed#*.}"
+jwt_header="$(base64url_decode "${jwt_signed%%.*}")"
+
+issuer_document() { kubectl get --raw "/api/v1/namespaces/ate-system/services/https:idp:443/proxy$1"; }
 base64url_hex() { base64url_decode "$1" | od -An -v -tx1 | tr -d ' \n'; }
 # openssl reads neither a JWK nor the raw signature of a JWT, so both become DER first.
 to_der() { openssl asn1parse -genconf /dev/stdin -noout -out "$1"; }
 signature_verifies() { printf '%s' "$1" | openssl dgst -sha256 -verify "$tmp/jwt-key.pem" -signature "$tmp/jwt-signature.der" >/dev/null 2>&1; }
 
 issuer="$(issuer_document /.well-known/openid-configuration | jq -r .issuer)" || fail "no discovery document"
-key="$(issuer_document /openid/v1/jwks | jq -c --arg kid "$(base64url_decode "$jwt_header" | jq -r .kid)" '.keys[] | select(.kid == $kid and .alg == "ES256")')"
+key="$(issuer_document /openid/v1/jwks | jq -c --argjson header "$jwt_header" '.keys[] | select(.kid == $header.kid and .alg == "ES256" and $header.alg == "ES256")')"
 [ -n "$key" ] || fail "the issuer publishes no ES256 key for the token"
 to_der "$tmp/jwt-key.der" <<EOF
 asn1=SEQUENCE:key
@@ -227,10 +233,10 @@ asn1=SEQUENCE:signature
 r=INTEGER:0x${signature_hex:0:64}
 s=INTEGER:0x${signature_hex:64}
 EOF
-signature_verifies "$jwt_header.$jwt_payload" || fail "the signature of the token does not verify against the issuer"
-! signature_verifies "$jwt_header.${jwt_payload}x" || fail "the signature check accepts a changed token"
+signature_verifies "$jwt_signed" || fail "the signature of the token does not verify against the issuer"
+! signature_verifies "${jwt_signed}x" || fail "the signature check accepts a changed token"
 base64url_decode "$jwt_payload" | jq -e --arg iss "$issuer" --arg aud "https://$origin_b" '
-  .iss == $iss and .sub == "actor/egress/egress-probe" and .aud == [$aud] and .exp - .iat == 300 and .exp > now
+  .iss == $iss and .sub == "actor/egress/egress-probe" and .aud == [$aud] and .exp - .iat == 300 and .nbf <= now and .exp > now
 ' >/dev/null || fail "the token has other claims than the policy asks for"
 log "$origin_b received a token of $issuer for actor/egress/egress-probe that verifies, in place of the value of the actor"
 
@@ -256,4 +262,4 @@ for app in atenet-egress k8s-credential-provider atenet-router atelet; do
   scan_pods ate-system -l "app=$app"
 done
 scan_pods harness-workers
-log "no log of the gateway, the provider, the router, atelet or the workers holds the credential"
+log "no log of the gateway, the provider, the router, atelet or the workers holds the credential or the actor token"

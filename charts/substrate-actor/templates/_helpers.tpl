@@ -118,7 +118,7 @@ rules:
     effects:
       replaceHeaders:
 {{- range . }}
-      - header: {{ .header }}
+      - header: {{ toYaml .header }}
 {{- with .prefix }}
         prefix: {{ . | quote }}
 {{- end }}

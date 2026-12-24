@@ -236,7 +236,7 @@ EOF
 signature_verifies "$jwt_signed" || fail "the signature of the token does not verify against the issuer"
 ! signature_verifies "${jwt_signed}x" || fail "the signature check accepts a changed token"
 base64url_decode "$jwt_payload" | jq -e --arg iss "$issuer" --arg aud "https://$origin_b" '
-  .iss == $iss and .sub == "actor/egress/egress-probe" and .aud == [$aud] and .exp - .iat == 300 and .nbf <= now and .exp > now
+  .iss == $iss and .sub == "actor/egress/egress-probe" and .aud == [$aud] and .exp - .iat == 300 and (.nbf | type) == "number" and .nbf <= now and .exp > now
 ' >/dev/null || fail "the token has other claims than the policy asks for"
 log "$origin_b received a token of $issuer for actor/egress/egress-probe that verifies, in place of the value of the actor"
 

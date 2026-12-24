@@ -416,7 +416,7 @@ credential:
     expirationSeconds: 900
 ```
 
-`audiences` holds 1 to 16 names of the servers that accept the token. `expirationSeconds` is from 300 to 3600. Agent Substrate signs the token, and its subject is `actor/<atespace>/<name>`. The server must verify the signature, the issuer, the audience, the start time (`nbf`), the expiry and the full subject. The same keys sign tokens with a `worker-for-actor/` subject, and the server must refuse those. See [Actor JWTs](https://github.com/agent-substrate/substrate/blob/v1.1.0/docs/guides/actor-jwts.md) for the claims and the keys.
+`audiences` holds 1 to 16 names of the servers that accept the token. A name has up to 512 characters, and the chart takes only printable ASCII. `expirationSeconds` is from 300 to 3600. Agent Substrate signs the token, and its subject is `actor/<atespace>/<name>`. The server must verify the signature, the issuer, the audience, the start time (`nbf`), the expiry and the full subject. The same keys sign tokens with a `worker-for-actor/` subject, and the server must refuse those. See [Actor JWTs](https://github.com/agent-substrate/substrate/blob/v1.1.0/docs/guides/actor-jwts.md) for the claims and the keys.
 
 - The gateway replaces a header and never adds one. A request without the header reaches the server without a token, so the server must refuse it. The actor must send the header with any value.
 - Do not give a new actor the name of a deleted one. The subject stays the same, and for up to 40 minutes the gateway can send the token of the old actor (agent-substrate/substrate#2208).

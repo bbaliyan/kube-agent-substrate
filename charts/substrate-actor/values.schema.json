@@ -52,7 +52,7 @@
           "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
           "not": { "pattern": "^[Hh][Oo][Ss][Tt]$" }
         },
-        "prefix": { "type": "string", "pattern": "^[ -~]*$" },
+        "prefix": { "type": "string", "pattern": "^[^\\x00-\\x08\\x0A-\\x1F\\x7F]*$" },
         "credentialUri": { "type": "string", "pattern": "^ate-secret://.+" },
         "actorJwt": {
           "type": "object",

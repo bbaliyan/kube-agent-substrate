@@ -705,6 +705,24 @@ tests:
       - failedTemplate:
           errorPattern: "does not match pattern"
 
+  - it: accepts a prefix with a tab and with a character that is not ASCII
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credential: {header: Authorization, prefix: "Bäsic\t", credentialUri: "ate-secret://secrets/reviews/t"}
+    asserts:
+      - matchRegex:
+          path: data["egress-policy.json"]
+          pattern: '"prefix":"Bäsic\\t"'
+
   - it: rejects an audience with a character that is not printable ASCII
     template: templates/actor.yaml
     set:

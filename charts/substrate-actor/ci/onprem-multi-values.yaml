@@ -42,3 +42,11 @@ actors:
       - protocol: http
         hostnames: [tracker.example.com]
         ports: [80]
+      - protocol: https
+        hostnames: [proxy.example.com]
+        credential:
+          header: Authorization
+          prefix: "Bearer "
+          actorJwt:
+            audiences: [https://proxy.example.com]
+            expirationSeconds: 900

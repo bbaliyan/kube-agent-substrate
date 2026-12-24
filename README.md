@@ -389,7 +389,7 @@ The chart renders one ConfigMap for each actor, with the ActorTemplate and the e
 
 An entry with `templateOnly: true` is for a client that creates its own actors from the template, for example one actor for each user session. The registration Job registers the template and waits for its golden snapshot. It creates no actor and no egress policy, so the entry must have no `egress` rules and cannot be `warm`. The template name is the same as for an actor with the same fields. The client reads the name from the `template-name` key of the ConfigMap `<name>-actor`. The key changes before the golden snapshot exists. So before the client creates an actor, it must verify that the template status has `goldenSnapshotStatus.goldenTag`.
 
-An egress rule replaces a header only when the actor sends that header. Set `credential` for one header, or `credentials` for several. A rule must not set both. Each entry has `header`, `prefix` (optional) and `credentialUri`. A header name must not repeat in a list, and the chart compares names without regard to case. Use a list when one host needs a different credential form for each client, for example `Authorization: Basic` for one tool and a custom token header for another:
+An egress rule replaces a header only when the actor sends that header. Set `credential` for one header, or `credentials` for several. A rule must not set both. Each entry has `header`, `prefix` (optional) and one source of the value: `credentialUri` for a stored secret, or `actorJwt` for a token that identifies the actor (see below). A header name must not repeat in a list, and the chart compares names without regard to case. Use a list when one host needs a different credential form for each client, for example `Authorization: Basic` for one tool and a custom token header for another:
 
 ```yaml
 egress:
@@ -404,6 +404,22 @@ egress:
 ```
 
 Two rules for the same host and port are refused by the control plane, so the list must be in one rule.
+
+With `actorJwt`, the server at the other end can verify which actor sent a request:
+
+```yaml
+credential:
+  header: Authorization
+  prefix: "Bearer "
+  actorJwt:
+    audiences: [https://proxy.example.com]
+    expirationSeconds: 900
+```
+
+`audiences` holds 1 to 16 names of the servers that accept the token. A name has up to 512 characters, and the chart takes only printable ASCII. `expirationSeconds` is from 300 to 3600. Agent Substrate signs the token, and its subject is `actor/<atespace>/<name>`. The server must verify the signature, the issuer, the audience, the start time (`nbf`), the expiry and the full subject. The same keys sign tokens with a `worker-for-actor/` subject, and the server must refuse those. See [Actor JWTs](https://github.com/agent-substrate/substrate/blob/v1.1.0/docs/guides/actor-jwts.md) for the claims and the keys.
+
+- The gateway replaces a header and never adds one. A request without the header reaches the server without a token, so the server must refuse it. The actor must send the header with any value.
+- Do not give a new actor the name of a deleted one. The subject stays the same, and for up to 40 minutes the gateway can send the token of the old actor (agent-substrate/substrate#2208).
 
 An `https` egress rule ends TLS at the egress gateway, so the application must trust the gateway CA. Set `egressTrustBundle: true`. The chart then mounts the gateway CA and the public roots in one file, `/run/ate/egress-trust-bundle/trust-bundle.pem`. Point the application at the file, for example with `SSL_CERT_FILE`. Python `requests` reads `REQUESTS_CA_BUNDLE`.
 
@@ -595,7 +611,7 @@ If the install Job fails:
 | `make test-image-registration` | a host with Docker | Builds the registration image, runs its tools and verifies the release and commit of `kubectl-ate` |
 | `make test-integration` | a host with Docker, `kubectl`, `helm`, `jq`, `curl` and `openssl` | The full lifecycle on kind, including the snapshot steps |
 | `make test-integration-policy-reload` | the same as `make test-integration` | Manual. Installs on kind with the credential provider, and verifies the reload of its policy file. It stops after that and skips the worker pool, the actor and the snapshot steps |
-| `make test-integration-gateway` | the same as `make test-integration` | Manual. Sends requests from a probe actor through the installed gateway to check credential injection, denial, malformed policies and TLS trust. See [the test procedure](docs/release-v1.1.0.md#the-data-plane-through-the-gateway) |
+| `make test-integration-gateway` | the same as `make test-integration` | Manual. Sends requests from a probe actor through the installed gateway to check credential injection, denial, malformed policies, TLS trust and the token of an actor. See [the test procedure](docs/release-v1.1.0.md#the-data-plane-through-the-gateway) |
 | `make test-upstream-provider-reload` | a host with Docker and the network | Manual. Runs the reload tests of the credential provider from the source of the pinned release, in the pinned Go image. They check the grant, the refusal, a malformed file and a missing file. They call the authorizer in process |
 
 CI runs `make test-commit`, `make test-image`, `make test-image-registration`, `make verify-release-upstream` and `make test-integration`. The three manual targets, `make test-integration-policy-reload`, `make test-integration-gateway` and `make test-upstream-provider-reload`, are not in CI and not in `make test-commit`. The render checks do not prove that an install works.

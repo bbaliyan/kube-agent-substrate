@@ -405,6 +405,341 @@ tests:
           path: data["egress-policy.json"]
           pattern: '"replaceHeaders":\[\{"credentialUri":"ate-secret://secrets/reviews/basic-auth","header":"Authorization","prefix":"Basic "\},\{"credentialUri":"ate-secret://secrets/reviews/api-token","header":"X-Api-Token"\}\]'
 
+  - it: renders an actor token next to a stored credential
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credentials:
+                - header: Authorization
+                  prefix: "Bearer "
+                  actorJwt:
+                    audiences: [https://proxy.example.com, second]
+                    expirationSeconds: 900
+                - header: X-Api-Token
+                  credentialUri: ate-secret://secrets/reviews/api-token
+    asserts:
+      - equal:
+          path: data["egress-policy.yaml"]
+          value: |
+            metadata:
+              atespace: reviews
+              name: default
+            rules:
+            - https:
+                hostnames: ["api.example.com"]
+                ports:
+                  numbers: [443]
+                effects:
+                  replaceHeaders:
+                  - header: Authorization
+                    prefix: "Bearer "
+                    actorJwt: {"audiences":["https://proxy.example.com","second"],"expirationSeconds":"900"}
+                  - header: X-Api-Token
+                    credentialUri: ate-secret://secrets/reviews/api-token
+      # The server returns an int64 as a string. A number here makes the registration Job update the policy on every run.
+      - matchRegex:
+          path: data["egress-policy.json"]
+          pattern: '"replaceHeaders":\[\{"actorJwt":\{"audiences":\["https://proxy.example.com","second"\],"expirationSeconds":"900"\},"header":"Authorization","prefix":"Bearer "\},\{"credentialUri":"ate-secret://secrets/reviews/api-token","header":"X-Api-Token"\}\]'
+
+  - it: rejects a credential with a stored value and an actor token
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credentials:
+                - header: Authorization
+                  credentialUri: ate-secret://secrets/reviews/t
+                  actorJwt: {audiences: [a], expirationSeconds: 900}
+    asserts:
+      - failedTemplate:
+          errorPattern: "oneOf"
+
+  - it: rejects a credential with no source
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credentials:
+                - header: Authorization
+                  prefix: "Bearer "
+    asserts:
+      - failedTemplate:
+          errorPattern: "oneOf"
+
+  - it: rejects an actor token without an audience
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credentials:
+                - header: Authorization
+                  actorJwt: {audiences: [], expirationSeconds: 900}
+    asserts:
+      - failedTemplate:
+          errorPattern: "minItems: got 0, want 1"
+
+  - it: rejects an actor token with a repeated audience
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credentials:
+                - header: Authorization
+                  actorJwt: {audiences: [a, a], expirationSeconds: 900}
+    asserts:
+      - failedTemplate:
+          errorPattern: "items at 0 and 1 are equal"
+
+  - it: rejects an actor token with more than 16 audiences
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credentials:
+                - header: Authorization
+                  actorJwt: {audiences: [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15, a16], expirationSeconds: 900}
+    asserts:
+      - failedTemplate:
+          errorPattern: "maxItems: got 17, want 16"
+
+  - it: rejects an actor token that lives less than 300 seconds
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credentials:
+                - header: Authorization
+                  actorJwt: {audiences: [a], expirationSeconds: 299}
+    asserts:
+      - failedTemplate:
+          errorPattern: "minimum: got 299, want 300"
+
+  - it: rejects an actor token that lives more than 3600 seconds
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credentials:
+                - header: Authorization
+                  actorJwt: {audiences: [a], expirationSeconds: 3601}
+    asserts:
+      - failedTemplate:
+          errorPattern: "maximum: got 3,601, want 3,600"
+
+  - it: rejects an actor token without a lifetime
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credentials:
+                - header: Authorization
+                  actorJwt: {audiences: [a]}
+    asserts:
+      - failedTemplate:
+          errorPattern: "missing property 'expirationSeconds'"
+
+  - it: quotes a header name that YAML reads as another type
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credential: {header: "on", credentialUri: "ate-secret://secrets/reviews/t"}
+    asserts:
+      - matchRegex:
+          path: data["egress-policy.yaml"]
+          pattern: '- header: "on"\n'
+
+  - it: rejects a credential on a tlsPassthrough rule
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: tlsPassthrough
+              hostnames: [api.example.com]
+              credential: {header: Authorization, credentialUri: "ate-secret://secrets/reviews/t"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "false schema"
+
+  - it: rejects a list of credentials on a tlsPassthrough rule
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: tlsPassthrough
+              hostnames: [api.example.com]
+              credentials: [{header: Authorization, credentialUri: "ate-secret://secrets/reviews/t"}]
+    asserts:
+      - failedTemplate:
+          errorPattern: "false schema"
+
+  - it: rejects a header name that is not an HTTP token
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credential: {header: "Bad Name", credentialUri: "ate-secret://secrets/reviews/t"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "does not match pattern"
+
+  - it: rejects the Host header, which the gateway does not replace
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credential: {header: hOsT, credentialUri: "ate-secret://secrets/reviews/t"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "'not' failed"
+
+  - it: rejects a control character in a prefix
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credential: {header: Authorization, credentialUri: "ate-secret://secrets/reviews/t", prefix: "a\nb"}
+    asserts:
+      - failedTemplate:
+          errorPattern: "does not match pattern"
+
+  - it: accepts a prefix with a tab and with a character that is not ASCII
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credential: {header: Authorization, prefix: "Bäsic\t", credentialUri: "ate-secret://secrets/reviews/t"}
+    asserts:
+      - matchRegex:
+          path: data["egress-policy.json"]
+          pattern: '"prefix":"Bäsic\\t"'
+
+  - it: rejects an audience with a character that is not printable ASCII
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: https
+              hostnames: [api.example.com]
+              credential: {header: Authorization, actorJwt: {audiences: ["é"], expirationSeconds: 900}}
+    asserts:
+      - failedTemplate:
+          errorPattern: "does not match pattern"
+
   - it: rejects credential and credentials on one rule
     template: templates/actor.yaml
     set:

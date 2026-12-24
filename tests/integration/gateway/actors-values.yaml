@@ -31,3 +31,9 @@ actors:
           - origin-b.egress-origins.svc.cluster.local
           - origin-untrusted.egress-origins.svc
           - origin-untrusted.egress-origins.svc.cluster.local
+        credential:
+          header: Authorization
+          prefix: "Bearer "
+          actorJwt:
+            audiences: [https://origin-b.egress-origins.svc]
+            expirationSeconds: 300

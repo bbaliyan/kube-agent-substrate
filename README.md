@@ -499,7 +499,7 @@ To use `kubectl ate` as the operator, set `ATE_CLIENT_SERVICE_ACCOUNT=substrate-
 An update replaces the whole policy, and the server accepts it only with the `uid` and the `version` of the live policy. So start from an export:
 
 1. Export the policy: `kubectl ate get access-policy -a <atespace> -o yaml >policy.yaml`.
-2. Remove the members that must go from `bindings` in the file. Keep `metadata` as it is.
+2. Remove the members that must go from `bindings` in the file. If a binding has no member left, remove the whole binding. Keep `metadata` as it is.
 3. Apply the file: `kubectl ate update access-policy -a <atespace> -f policy.yaml`.
 4. If the answer is `Aborted`, the policy changed after the export. Start again at step 1.
 5. Sync the operator again.

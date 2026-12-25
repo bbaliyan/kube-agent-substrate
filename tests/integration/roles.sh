@@ -51,10 +51,11 @@ operator_job() { # <atespace>=<namespace>/<account>...
 remove_member() { # <member> <-a atespace | --global>
   local member="$1"
   shift
-  as "$operator" get access-policy "$@" -o yaml >"$tmp/policy.yaml" || fail "the export of the access policy failed"
-  grep -v -e "- $member\$" "$tmp/policy.yaml" >"$tmp/policy-new.yaml"
-  if cmp -s "$tmp/policy.yaml" "$tmp/policy-new.yaml"; then fail "the exported policy does not have $member"; fi
-  as "$operator" update access-policy "$@" -f "$tmp/policy-new.yaml" >/dev/null || fail "the corrected access policy was refused"
+  as "$operator" get access-policy "$@" -o json >"$tmp/policy.json" || fail "the export of the access policy failed"
+  jq -e --arg member "$member" 'any(.bindings[].members[]; . == $member)' "$tmp/policy.json" >/dev/null || fail "the exported policy does not have $member"
+  # The server refuses a binding with no member.
+  jq --arg member "$member" '.bindings |= [.[] | .members -= [$member] | select(.members != [])]' "$tmp/policy.json" >"$tmp/policy-new.json"
+  as "$operator" update access-policy "$@" -f "$tmp/policy-new.json" >/dev/null || fail "the corrected access policy was refused"
 }
 refused=0
 must_refuse() { # <what> <account> <kubectl-ate arguments...>

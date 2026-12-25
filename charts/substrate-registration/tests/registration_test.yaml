@@ -237,12 +237,34 @@ tests:
       - failedTemplate:
           errorPattern: "members"
 
-  - it: rejects the owner role, which would hand out full control from a bootstrap owner
+  - it: grants the owner role of an atespace, which the operator release gives to the account of each agent
+    set:
+      actors: []
+      accessBindings:
+        - atespace: reviews
+          role: owner
+          members: [user:system:serviceaccount:reviews:reviews-registration]
+    asserts:
+      - equal:
+          path: data.bindings
+          value: |
+            reviews owner user:system:serviceaccount:reviews:reviews-registration
+        template: templates/configmap.yaml
+      - equal:
+          path: data.plan
+          value: ""
+        template: templates/configmap.yaml
+      - lengthEqual:
+          path: spec.template.spec.volumes
+          count: 3
+        template: templates/job.yaml
+
+  - it: rejects a role that an atespace does not have
     template: templates/configmap.yaml
     set:
       accessBindings:
         - atespace: reviews
-          role: owner
+          role: admin
           members: [user:system:serviceaccount:agents:idle-suspend]
     asserts:
       - failedTemplate:
@@ -332,17 +354,23 @@ tests:
           path: data.bindings
           pattern: "reviews editor user:system:serviceaccount:agents:idle-suspend\nreviews owner "
 
-  - it: still rejects an owner binding from the user when unregister is enabled
-    template: templates/configmap.yaml
+  - it: empties an atespace only when the values say that no other release uses it
+    template: templates/unregister-job.yaml
     set:
       unregister.enabled: true
-      accessBindings:
-        - atespace: reviews
-          role: owner
-          members: [user:system:serviceaccount:agents:x]
     asserts:
-      - failedTemplate:
-          errorPattern: "role"
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EXCLUSIVE_ATESPACES, value: "false"}
+
+  - it: passes exclusiveAtespaces to the hook
+    template: templates/unregister-job.yaml
+    set:
+      unregister: {enabled: true, exclusiveAtespaces: true}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: EXCLUSIVE_ATESPACES, value: "true"}
 
   - it: rejects an unknown unregister key
     template: templates/unregister-job.yaml

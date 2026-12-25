@@ -7,7 +7,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/tmp" "$work/bin" "$work/state"/{atespaces,templates,actors,policies,access} "$work/actors/web"
+mkdir -p "$work/tmp" "$work/bin" "$work/state"/{atespaces,templates,actors,policies,access,tags} "$work/actors/web"
 
 cat >"$work/bin/kubectl-ate" <<'STUB'
 #!/usr/bin/env bash
@@ -44,11 +44,14 @@ names_in() {
 rec() { if [ "$space" = apps ]; then echo "$*"; else echo "$* @$space"; fi >>"$s/calls"; }
 verb="$1"; kind="$2"; name="${3:-}"
 case "$verb $kind" in
-  "get atespaces")
-    # A hook that holds roles in its own atespaces only is not allowed the global list.
-    if [ -e "$s/deny-global" ]; then echo "rpc error: code = PermissionDenied desc = lacks can_list_atespaces on global:root" >&2; exit 1; fi
-    echo '{}' ;;
-  "get atespace") [ ! -e "$s/deny-atespace" ] || { echo "rpc error: code = PermissionDenied desc = lacks can_get_atespace" >&2; exit 1; }
+  "get atespace")
+    [ ! -e "$s/api-down" ] || { echo "rpc error: code = Unavailable desc = no ready pod" >&2; exit 1; }
+    # An account with no role in the atespace. The operator grants the role after the number of reads in the file.
+    if [ -e "$s/deny-atespace" ]; then
+      n=$(cat "$s/deny-atespace"); echo $((n - 1)) >"$s/deny-atespace"
+      if [ "$n" -gt 0 ]; then echo "rpc error: code = PermissionDenied desc = lacks can_get on atespace" >&2; exit 1; fi
+      rm "$s/deny-atespace"; touch "$s/atespaces/$name"
+    fi
     [ -e "$s/atespaces/$name" ] || missing; echo '{}' ;;
   "create atespace") echo "create atespace $name" >>"$s/calls"; touch "$s/atespaces/$name" ;;
   "get actor-template") [ -e "$s/templates/$(key "$name")" ] || missing
@@ -130,10 +133,12 @@ case "$verb $kind" in
   "delete actor") [ ! -e "$s/fail-delete" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
     [ -e "$s/actors/$(key "$name")" ] || missing
     rec "delete actor $name"; rm -f "$s/actors/$(key "$name")" "$s/policies/$(key "$name")" ;;
+  "get tags") names_in tags | jq -R '{metadata:{name:.}}' | jq -s '{tags:.}' ;;
+  "delete tag") rec "delete tag $name"; rm -f "$s/tags/$(key "$name")" ;;
   "delete atespace") [ -e "$s/atespaces/$name" ] || missing
     # An atespace with an actor or a template of its own is not empty. The server answers FailedPrecondition.
     space="$name"
-    if [ -n "$(names_in actors)$(names_in templates)" ]; then echo "rpc error: code = FailedPrecondition desc = atespace is not empty" >&2; exit 1; fi
+    if [ -n "$(names_in actors)$(names_in templates)$(names_in tags)" ]; then echo "rpc error: code = FailedPrecondition desc = atespace is not empty" >&2; exit 1; fi
     echo "delete atespace $name" >>"$s/calls"; rm -f "$s/atespaces/$name" "$s/access/$name" ;;
   "get egress-policy")
     [ ! -e "$s/fail-policy-read" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
@@ -735,24 +740,88 @@ if run_unregister; then echo "FAIL: an unexpected error did not fail the hook" >
 expect_calls "" "an error other than NotFound and FailedPrecondition fails the hook"
 rm "$work/state/fail-delete"
 
-# The hook is not allowed the global list. It reads its own atespace instead, so it does not wait.
+# The delete of an atespace deletes the role of the account too, so a repeat gets PermissionDenied. It must not hang:
+# a hook that fails stops the sync of everything around it.
 rm -rf "$work/state"/{actors,templates}/*
-touch "$work/state/atespaces/apps" "$work/state/actors/web" "$work/state/templates/web-$t1" "$work/state/deny-global"
-run_unregister || { cat "$work/out"; echo "FAIL: unregister waited on the global list" >&2; exit 1; }
-expect_calls "delete actor web
-delete actor-template web-$t1
-delete atespace apps
-" "unregister works when the global list answers PermissionDenied"
-# The atespace is gone now: NotFound still shows the API is up.
-run_unregister || { cat "$work/out"; echo "FAIL: NotFound on the atespace read failed the hook" >&2; exit 1; }
-expect_calls "" "a repeat with the atespace gone succeeds"
-# PermissionDenied on the atespace read means not available: the hook logs once, then times out with the error.
-touch "$work/state/deny-atespace" "$work/state/atespaces/apps"
-if run_unregister; then echo "FAIL: a denied atespace read did not fail the hook" >&2; exit 1; fi
+echo 99 >"$work/state/deny-atespace"
+run_unregister || { cat "$work/out"; echo "FAIL: a repeat with no role left failed the hook" >&2; exit 1; }
+expect_calls "" "a repeat of unregister after the role is gone finds nothing and succeeds"
+must_match "nothing in atespace apps" "the hook says that it found nothing"
+rm "$work/state/deny-atespace"
+# No answer from the server is not an answer: the hook logs once, then times out with the error.
+touch "$work/state/api-down" "$work/state/atespaces/apps"
+if run_unregister; then echo "FAIL: an unavailable server did not fail the hook" >&2; exit 1; fi
 must_match "Waiting up to" "a stuck hook logs the wait"
-must_match "Last error: .*PermissionDenied" "a stuck hook logs the last error"
+must_match "Last error: .*Unavailable" "a stuck hook logs the last error"
 echo "ok: a stuck hook logs the wait and the last error"
-rm "$work/state/deny-global" "$work/state/deny-atespace"
+rm "$work/state/api-down"
+
+# An atespace of this agent only: the actors that a client created at run time go too, with their templates and tags.
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/run-time-1"
+echo "own-template ACTOR_STATE_SUSPENDED" >"$work/state/actors/run-time-2"
+touch "$work/state/templates/web-$t1" "$work/state/templates/own-template" "$work/state/tags/copy" "$work/state/actors/ops.other"
+for try in 1 2; do
+  EXCLUSIVE_ATESPACES=true run_unregister || { cat "$work/out"; echo "FAIL: unregister of an exclusive atespace failed" >&2; exit 1; }
+  if [ "$try" = 1 ]; then
+    expect_calls "delete actor run-time-1
+delete actor run-time-2
+delete actor-template own-template
+delete actor-template web-$t1
+delete tag copy
+delete atespace apps
+" "unregister of an exclusive atespace deletes every actor, then every template and tag, then the atespace"
+  fi
+done
+expect_calls "" "a repeat for an exclusive atespace finds nothing"
+[ -e "$work/state/actors/ops.other" ] || { echo "FAIL: unregister deleted an actor of another atespace" >&2; exit 1; }
+rm "$work/state/actors/ops.other"
+# A list that fails must not read as an empty atespace.
+touch "$work/state/atespaces/apps" "$work/state/actors/run-time-1" "$work/state/malformed-actor-list"
+if EXCLUSIVE_ATESPACES=true run_unregister; then echo "FAIL: a list that is no JSON did not fail the hook" >&2; exit 1; fi
+expect_calls "" "a list that cannot be read stops the removal of an exclusive atespace"
+rm "$work/state/malformed-actor-list"
+touch "$work/state/null-actor-list"
+if EXCLUSIVE_ATESPACES=true run_unregister; then echo "FAIL: an actor that the list lacks did not fail the hook" >&2; exit 1; fi
+must_match "FAILED: a client still creates objects" "the hook says why it fails"
+expect_calls "" "an exclusive atespace that is not empty fails the hook, so it runs again"
+rm "$work/state/null-actor-list" "$work/state/actors/run-time-1"
+
+# The Job of an agent runs before the operator has made its atespace and granted the role: it waits.
+rm -rf "$work/state"/{actors,templates,policies,atespaces}/*
+: >"$work/bindings"
+echo 3 >"$work/state/deny-atespace"
+wait_seconds=30 pass "role that comes later"
+expect_calls "create actor-template web-$t1
+create actor web web-$t1
+create egress-policy web
+" "the Job waits for its role, and then registers without creating the atespace"
+echo 9999 >"$work/state/deny-atespace"
+if run; then echo "FAIL: an account with no role did not fail the Job" >&2; exit 1; fi
+must_match "Last error: .*PermissionDenied" "a Job with no role logs the reason"
+expect_calls "" "a Job that never gets its role fails and writes nothing"
+rm "$work/state/deny-atespace"
+
+# The operator release: no actors, one owner for each atespace.
+mv "$work/plan" "$work/plan.saved"
+: >"$work/plan"
+rm -rf "$work/state"/{atespaces,access}/*
+printf 'a owner user:system:serviceaccount:a:a-registration\nb owner user:system:serviceaccount:b:b-registration\n' >"$work/bindings"
+pass "operator"
+expect_calls "create atespace a
+create access-policy a
+create atespace b
+create access-policy b
+" "the operator creates each atespace and its first binding"
+check_access a '.bindings == [{role: "owner", members: ["user:system:serviceaccount:a:a-registration"]}]' "the owner of an atespace is the account of its agent only"
+pass "operator, repeat"
+expect_calls "" "a repeat of the operator changes nothing"
+printf 'b owner user:system:serviceaccount:b:b-registration\n' >"$work/bindings"
+pass "operator, agent removed"
+expect_calls "" "the operator leaves the atespace and the role of a removed agent, which its hook needs"
+: >"$work/bindings"
+pass "operator, no agents"
+expect_calls "" "the operator needs no agents"
+mv "$work/plan.saved" "$work/plan"
 
 # Unregister of a template-only entry: there is no actor, so the hook deletes the template and the atespace.
 printf 'web apps web-%s egress-two template

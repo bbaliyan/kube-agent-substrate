@@ -161,7 +161,21 @@
           }
         },
         "ingressAllowedSPIFFEIDs": { "type": "string" },
-        "ateapi": { "type": "object" },
+        "ateapi": {
+          "type": "object",
+          "properties": {
+            "authz": {
+              "type": "object",
+              "properties": {
+                "bootstrapOwners": {
+                  "type": "string",
+                  "pattern": "\\S",
+                  "description": "Comma-separated principals that own the whole control plane. ate-api-server does not start with an empty list. Name the operator only. Unset, upstream uses ate-client, which is for development."
+                }
+              }
+            }
+          }
+        },
         "podcert": { "type": "object" },
         "actorJWT": { "type": "object" },
         "otlpEndpoint": { "type": "string" },

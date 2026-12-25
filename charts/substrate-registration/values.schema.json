@@ -28,7 +28,7 @@
         "required": ["atespace", "role", "members"],
         "properties": {
           "atespace": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },
-          "role": { "type": "string", "enum": ["viewer", "editor"], "description": "Never owner: the Job is a bootstrap owner, so an owner binding would hand out full control." },
+          "role": { "type": "string", "enum": ["viewer", "editor", "owner"], "description": "A role in this one atespace. The server refuses a grant from an account that is not its owner." },
           "members": {
             "type": "array",
             "minItems": 1,
@@ -64,7 +64,11 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Runs a PreDelete hook that deletes the actors, templates and empty atespaces. Needs the owner role in each atespace: the chart binds the Job as owner of the atespaces of its actors. The Job must be a bootstrap owner when it registers. accessBindings still rejects owner."
+          "description": "Runs a PreDelete hook that deletes the actors, templates and empty atespaces. Needs the owner role in each atespace."
+        },
+        "exclusiveAtespaces": {
+          "type": "boolean",
+          "description": "True when no other release uses the atespaces of the actors. The hook then deletes every actor, template and tag in them, also those that a client created at run time."
         }
       }
     },

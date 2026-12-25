@@ -12,6 +12,7 @@
 # installs the credential provider, verifies the reload of its policy and stops before the snapshot steps.
 # GATEWAY=1 (make test-integration-gateway) installs the provider and runs gateway.sh in place of the snapshot steps:
 # requests of an actor through the egress gateway.
+# ROLES=1 (make test-integration-roles) runs roles.sh in place of the snapshot steps, from the old list of owners.
 # Set KEEP_CLUSTER=1 to keep the cluster and the registry. Set KIND to use a kind binary that you already have.
 #
 # Isolation: the run creates a kind cluster and a registry container, and deletes only those. It never deletes a
@@ -36,6 +37,7 @@ pinned() { sed -n "s/^$1: *//p" "$here/versions.yaml"; }
 
 if [ "${GATEWAY:-0}" = 1 ]; then default_cluster=substrate-int-gateway
 elif [ "${POLICY_RELOAD:-0}" = 1 ]; then default_cluster=substrate-int-policy
+elif [ "${ROLES:-0}" = 1 ]; then default_cluster=substrate-int-roles
 else default_cluster=substrate-int; fi
 cluster="${KIND_CLUSTER_NAME:-$default_cluster}"
 registry_name="$cluster-registry"
@@ -356,7 +358,13 @@ install_chart() {
     --set "image.repository=$cluster_base/substrate-install" --set "image.digest=$install_digest" \
     --wait --wait-for-jobs --timeout 20m "$@"
 }
-install_chart >"$logs/helm-install.log" 2>&1 || fail "the install did not finish (see the job logs)"
+first_values=()
+if [ "${ROLES:-0}" = 1 ]; then
+  printf 'config: {ateapi: {authz: {bootstrapOwners: "%s"}}}\n' \
+    system:serviceaccount:ate-system:ate-client,system:serviceaccount:agent-a:agent-a-registration,system:serviceaccount:agent-b:agent-b-registration >"$tmp/old-owners.yaml"
+  first_values=(-f "$tmp/old-owners.yaml")
+fi
+install_chart ${first_values[@]+"${first_values[@]}"} >"$logs/helm-install.log" 2>&1 || fail "the install did not finish (see the job logs)"
 kubectl -n ate-system get pods >"$logs/pods-after-install.txt"
 
 # One ready pod of ate-system by label, as JSON with its name, uid and restart count. It fails if there is not exactly one.
@@ -503,6 +511,21 @@ install_registration() {
     --set waitSeconds=300 --set backoffLimit=0 --set job.annotations=null \
     --wait --wait-for-jobs --timeout 15m "$@" >>"$logs/helm-registration.log" 2>&1
 }
+# The operator release: the one bootstrap owner creates each atespace and makes one account its owner.
+# Each argument is <atespace>=<namespace>/<service account>. The atespace of the sample actor is always in the list.
+install_operator() {
+  local entry bindings="[]"
+  for entry in "$sample_atespace=$release_ns/substrate-registration" "$@"; do
+    bindings="$(jq -c --arg atespace "${entry%%=*}" --arg account "${entry#*=}" \
+      '. + [{atespace: $atespace, role: "owner", members: ["user:system:serviceaccount:" + ($account | sub("/"; ":"))]}]' <<<"$bindings")"
+  done
+  helm upgrade --install operator-substrate-registration charts/substrate-registration -n ate-system \
+    --set "image.repository=$cluster_base/substrate-registration" --set "image.digest=$registration_digest" \
+    --set serviceAccount.name=substrate-operator --set job.annotations=null --set-json "accessBindings=$bindings" \
+    --wait --wait-for-jobs --timeout 10m >>"$logs/helm-operator.log" 2>&1 || fail "the operator release failed"
+}
+sample_atespace=harness
+[ "${GATEWAY:-0}" != 1 ] || sample_atespace=egress
 # Runs the registration Job again on the same inputs: delete the finished Job, apply the chart.
 registration_job_log() {
   kubectl -n "$release_ns" logs -l app.kubernetes.io/part-of=substrate-registration --tail=-1
@@ -524,12 +547,23 @@ if [ "${GATEWAY:-0}" = 1 ]; then
   exit 0
 fi
 
+if [ "${ROLES:-0}" = 1 ]; then
+  # shellcheck source=tests/integration/roles.sh
+  . "$here/roles.sh"
+  step "Done"
+  log "Passed in $((SECONDS - started)) seconds. The snapshot steps are skipped in this mode."
+  printf '%s\n' "${timings[@]}" >"$logs/timings.txt"
+  exit 0
+fi
+
 actors_args=(-f "$here/actors-values.yaml" --set "actors[0].image=$counter_image")
 
 step "Register the sample actor with the substrate-registration chart"
 install_actor || fail "the substrate-actor chart did not install"
+install_operator
 install_registration || { registration_job_log | tail -30; fail "the registration Job failed"; }
 registration_job_log >"$logs/registration-run1.log"
+grep -q "Create atespace" "$logs/registration-run1.log" && fail "the account of an agent created an atespace"
 grep -q "Create actor harness/counter" "$logs/registration-run1.log" || fail "the first run did not create the actor"
 grep -q "Create egress policy of harness/counter" "$logs/registration-run1.log" || fail "the first run did not create the egress policy"
 grep -q "Registration done." "$logs/registration-run1.log" || fail "the Job did not end with Registration done."
@@ -715,6 +749,9 @@ kubectl describe node "$node" | sed -n '/^Allocatable:/,/^System Info:/p;/^Alloc
 log "CPU requested by all pods: ${requested}m of ${runner_cpu_millis}m on a runner (node allocatable: $(kubectl get node "$node" -o jsonpath='{.status.allocatable.cpu}') CPU, $(kubectl get node "$node" -o jsonpath='{.status.allocatable.memory}'))"
 grep -A4 'Resource *Requests' "$logs/node-requests.txt" | sed 's/^/  /'
 [ "$requested" -le "$runner_cpu_millis" ] || fail "the pods request ${requested}m CPU, more than the ${runner_cpu_millis}m of a CI runner"
+
+# shellcheck source=tests/integration/roles.sh
+. "$here/roles.sh"
 
 step "Done"
 log "Passed in $((SECONDS - started)) seconds."

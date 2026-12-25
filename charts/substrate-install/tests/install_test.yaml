@@ -221,3 +221,11 @@ tests:
       - equal:
           path: metadata.name
           value: RELEASE-NAME-substrate-install-8a1da33132
+
+  - it: refuses an empty list of bootstrap owners, which ate-api-server does not start with
+    template: templates/configmap.yaml
+    set:
+      config.ateapi.authz.bootstrapOwners: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "bootstrapOwners"

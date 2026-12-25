@@ -5,8 +5,10 @@
 snapshotStorageLocation: objectstore://substrate-snapshots
 actors: []
 
-# Roles to grant in an atespace. The Job is a bootstrap owner, so it can write the access policy. Each entry adds its
-# members to the binding of the role, and removes nobody. A member is a principal with the prefix `user:`.
+# Roles to grant in an atespace: viewer, editor or owner. Each entry adds its members to the binding of the role, and
+# removes nobody. A member is a principal with the prefix `user:`. The Job must be an owner of the atespace. A release
+# whose account is a bootstrap owner also creates each atespace that is missing. Use one such release, with no actors, as
+# the operator: it makes the account of each agent the owner of the atespace of that agent, and of nothing else.
 accessBindings: []
 #  - atespace: reviews
 #    role: editor
@@ -42,13 +44,12 @@ job:
 
 # Removes the actors, the templates and the empty atespaces of this release when Argo CD deletes the Application.
 # It runs a PreDelete hook Job with the account of the registration Job. Off by default.
-# Access needed: deleting an atespace needs the owner role. Ask for it here, and the chart makes the Job an owner of each
-# atespace of its actors, in the access policy, so the hook does not depend on bootstrapOwners. The account must be a
-# bootstrap owner when it first registers the actor, as it must for any access policy write.
-# accessBindings still rejects the owner role: a user cannot hand it out.
+# exclusiveAtespaces: true says that no other release uses these atespaces. The hook then deletes every actor, template
+# and tag in them, also those that a client created at run time.
 # The hook does not run for a delete that skips the finalizer, or outside Argo CD. Then delete by hand with `kubectl ate`.
 unregister:
   enabled: false
+  exclusiveAtespaces: false
 
 resources:
   requests:

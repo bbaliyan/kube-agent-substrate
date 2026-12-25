@@ -48,7 +48,7 @@ app.kubernetes.io/part-of: substrate-registration
 {{ $binding.atespace }} {{ $binding.role }} {{ $member }}
 {{ end -}}
 {{- end -}}
-{{- /* With unregister.enabled the Job owns each atespace of its actors. The hook must delete an atespace, which needs the owner role, and it must not depend on the bootstrapOwners list: that list changes when an agent leaves. The Job holds the role as a binding in the atespace, so it stays as long as the atespace does. */ -}}
+{{- /* The hook must delete an atespace, which needs the owner role. The operator release grants it. A release that is its own bootstrap owner, with no operator release, grants it to itself here, so that the hook does not depend on the bootstrapOwners list. */ -}}
 {{- if .Values.unregister.enabled -}}
 {{- $seen := dict -}}
 {{- range $actor := .Values.actors -}}

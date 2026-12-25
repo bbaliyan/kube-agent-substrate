@@ -46,7 +46,8 @@ job:
 # It runs a PreDelete hook Job with the account of the registration Job. Off by default.
 # exclusiveAtespaces: true says that no other release uses these atespaces. The hook then deletes every actor, template
 # and tag in them, also those that a client created at run time.
-# The hook does not run for a delete that skips the finalizer, or outside Argo CD. Then delete by hand with `kubectl ate`.
+# Turn it on only with Argo CD. Helm does not know the hook: helm install would run the Job at once and delete the actors.
+# The hook does not run for a delete that skips the finalizer. Then delete by hand with `kubectl ate`.
 unregister:
   enabled: false
   exclusiveAtespaces: false

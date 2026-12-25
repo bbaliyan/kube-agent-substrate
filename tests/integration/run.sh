@@ -118,6 +118,9 @@ diagnose() {
   for job in $(kubectl -n "$release_ns" get jobs -o name 2>/dev/null); do
     kubectl -n "$release_ns" logs "$job" --all-containers --tail=-1 >"$logs/$(basename "$job").log" 2>&1 || true
   done
+  for key in agent-a agent-b agent-c; do
+    kubectl -n "$key" logs -l app.kubernetes.io/part-of=substrate-registration --tail=-1 >"$logs/$key.log" 2>/dev/null || rm -f "$logs/$key.log"
+  done
   # A log of the gateway test can hold its credential, so that mode saves and prints no log of these pods.
   if [ "${GATEWAY:-0}" != 1 ]; then
     for pod in $(kubectl -n ate-system get pods -o name 2>/dev/null); do
@@ -404,39 +407,41 @@ watch_provider() {
   }
 }
 
-step "Verify the native CA bundle of the egress gateway: mount, rotation and a malformed update"
-# This step checks what the kubelet projects into one gateway pod, and that the pod stays. It does not check what Envoy
-# trusts: the admin API of the gateway is not reachable from the test, so a rejection of a malformed bundle by Envoy is not asserted.
-kubectl -n ate-system rollout status deployment/atenet-egress --timeout=300s >/dev/null
-[ "$(kubectl -n ate-system get deployment atenet-egress -o json | jq -r '[.spec.template.spec.volumes[] | select(.name == "egress-upstream-ca") | .configMap.name] | first')" = egress-roots ] ||
-  fail "the egress gateway does not mount the ConfigMap egress-roots"
-# One pod for the whole step. The filter fails if a rollout leaves more than one pod, or if the pod is not ready.
-gateway_json="$(select_pod app=atenet-egress)" || fail "no single ready gateway pod: $(kubectl -n ate-system get pods -l app=atenet-egress --no-headers 2>&1 | tr '\n' ';')"
-gateway="$(jq -r .name <<<"$gateway_json")"
-gateway_uid="$(jq -r .uid <<<"$gateway_json")"
-gateway_restarts="$(jq -r .restarts <<<"$gateway_json")"
-gateway_unchanged() { pod_unchanged "$gateway" "$gateway_uid" "$gateway_restarts"; }
-gateway_roots() { kubectl -n ate-system exec "pod/$gateway" -c envoy -- cat /run/egress-upstream-ca/ca-bundle.pem; }
-gateway_roots_are() { gateway_roots 2>/dev/null | cmp -s - "$1"; }
-gateway_roots_are "$tmp/ca/ca1.pem" || fail "the file in $gateway is not the CA bundle of the ConfigMap"
-log "gateway pod $gateway ($gateway_uid) holds the first CA bundle as a file"
-cat "$tmp/ca/ca1.pem" "$tmp/ca/ca2.pem" >"$tmp/ca/both.pem"
-rotated_at=$SECONDS
-kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/both.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-wait_for 300 "the file in $gateway holds the rotated CA bundle" gateway_roots_are "$tmp/ca/both.pem"
-log "the rotated file reached $gateway after $((SECONDS - rotated_at)) seconds"
-gateway_unchanged || fail "the gateway pod $gateway changed during the rotation"
-# ate-setup checks a bundle only at install time, so the kubelet projects a malformed one. Upstream says that a running
-# gateway keeps its previous roots. The test records the Envoy log and asserts only that the file arrives and the pod stays.
-printf 'not a certificate\n' >"$tmp/ca/bad.pem"
-kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/bad.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-wait_for 300 "the file in $gateway holds the malformed bundle" gateway_roots_are "$tmp/ca/bad.pem"
-sleep 10
-kubectl -n ate-system logs "pod/$gateway" -c envoy --tail=200 >"$logs/egress-malformed-bundle.log" 2>&1 || true
-gateway_unchanged || fail "the gateway pod $gateway restarted or was replaced after a malformed bundle"
-log "a malformed bundle reached the file of $gateway and left the pod alone. Envoy's reaction is in egress-malformed-bundle.log, not asserted"
-kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/ca1.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-wait_for 300 "the file in $gateway holds the first CA bundle again" gateway_roots_are "$tmp/ca/ca1.pem"
+if [ "${ROLES:-0}" != 1 ]; then
+  step "Verify the native CA bundle of the egress gateway: mount, rotation and a malformed update"
+  # This step checks what the kubelet projects into one gateway pod, and that the pod stays. It does not check what Envoy
+  # trusts: the admin API of the gateway is not reachable from the test, so a rejection of a malformed bundle by Envoy is not asserted.
+  kubectl -n ate-system rollout status deployment/atenet-egress --timeout=300s >/dev/null
+  [ "$(kubectl -n ate-system get deployment atenet-egress -o json | jq -r '[.spec.template.spec.volumes[] | select(.name == "egress-upstream-ca") | .configMap.name] | first')" = egress-roots ] ||
+    fail "the egress gateway does not mount the ConfigMap egress-roots"
+  # One pod for the whole step. The filter fails if a rollout leaves more than one pod, or if the pod is not ready.
+  gateway_json="$(select_pod app=atenet-egress)" || fail "no single ready gateway pod: $(kubectl -n ate-system get pods -l app=atenet-egress --no-headers 2>&1 | tr '\n' ';')"
+  gateway="$(jq -r .name <<<"$gateway_json")"
+  gateway_uid="$(jq -r .uid <<<"$gateway_json")"
+  gateway_restarts="$(jq -r .restarts <<<"$gateway_json")"
+  gateway_unchanged() { pod_unchanged "$gateway" "$gateway_uid" "$gateway_restarts"; }
+  gateway_roots() { kubectl -n ate-system exec "pod/$gateway" -c envoy -- cat /run/egress-upstream-ca/ca-bundle.pem; }
+  gateway_roots_are() { gateway_roots 2>/dev/null | cmp -s - "$1"; }
+  gateway_roots_are "$tmp/ca/ca1.pem" || fail "the file in $gateway is not the CA bundle of the ConfigMap"
+  log "gateway pod $gateway ($gateway_uid) holds the first CA bundle as a file"
+  cat "$tmp/ca/ca1.pem" "$tmp/ca/ca2.pem" >"$tmp/ca/both.pem"
+  rotated_at=$SECONDS
+  kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/both.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  wait_for 300 "the file in $gateway holds the rotated CA bundle" gateway_roots_are "$tmp/ca/both.pem"
+  log "the rotated file reached $gateway after $((SECONDS - rotated_at)) seconds"
+  gateway_unchanged || fail "the gateway pod $gateway changed during the rotation"
+  # ate-setup checks a bundle only at install time, so the kubelet projects a malformed one. Upstream says that a running
+  # gateway keeps its previous roots. The test records the Envoy log and asserts only that the file arrives and the pod stays.
+  printf 'not a certificate\n' >"$tmp/ca/bad.pem"
+  kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/bad.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  wait_for 300 "the file in $gateway holds the malformed bundle" gateway_roots_are "$tmp/ca/bad.pem"
+  sleep 10
+  kubectl -n ate-system logs "pod/$gateway" -c envoy --tail=200 >"$logs/egress-malformed-bundle.log" 2>&1 || true
+  gateway_unchanged || fail "the gateway pod $gateway restarted or was replaced after a malformed bundle"
+  log "a malformed bundle reached the file of $gateway and left the pod alone. Envoy's reaction is in egress-malformed-bundle.log, not asserted"
+  kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/ca1.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  wait_for 300 "the file in $gateway holds the first CA bundle again" gateway_roots_are "$tmp/ca/ca1.pem"
+fi
 
 if [ "${POLICY_RELOAD:-0}" = 1 ]; then
   step "Verify the credential provider policy reload: grant, malformed file and revoke on one pod"

@@ -3,7 +3,8 @@
 # alone in make test-integration-roles, which first installs the control plane with the old list of bootstrap owners.
 #
 # Three agents as a consumer would add them. Each has one key: its namespace, its atespace and the prefix of its account.
-# Only the operator is a bootstrap owner. Helm runs no Argo CD hook, so the test applies the unregister Job itself.
+# Only the operator is a bootstrap owner. Helm knows no Argo CD hook and would run the unregister Job at the install, so
+# the releases leave unregister off, and the test applies the Job at the removal.
 
 agent_release() { # <key> <helm command...>: the values of the agent, without the image of the registration Job
   local key="$1"
@@ -15,17 +16,15 @@ registration_release() { # <key> <helm command...>
   shift
   agent_release "$key" "$@" --set "image.repository=$cluster_base/substrate-registration" --set "image.digest=$registration_digest" \
     --set "serviceAccount.name=$key-registration" --set waitSeconds=300 --set backoffLimit=0 --set job.annotations=null \
-    --set unregister.enabled=true --set unregister.exclusiveAtespaces=true \
     --set "accessBindings[0].atespace=$key" --set "accessBindings[0].role=editor" --set "accessBindings[0].members[0]=user:system:serviceaccount:$key:start"
 }
-add_agent() { # <key> <helm arguments...>
+add_agent() {
   local key="$1"
-  shift
   kubectl create namespace "$key" >/dev/null 2>&1 || true
   kubectl -n "$key" create serviceaccount start >/dev/null 2>&1 || true
   agent_release "$key" helm upgrade --install "$key-actor" charts/substrate-actor >"$logs/roles-$key-actor.log" 2>&1 || return 1
   registration_release "$key" helm upgrade --install "$key-registration" charts/substrate-registration \
-    --wait --wait-for-jobs --timeout 15m "$@" >"$logs/roles-$key-registration.log" 2>&1 || return 1
+    --wait --wait-for-jobs --timeout 15m >"$logs/roles-$key-registration.log" 2>&1 || return 1
 }
 agent_log() { kubectl -n "$1" logs -l app.kubernetes.io/part-of=substrate-registration --tail=-1; }
 wait_agents() { # <pid>=<key>...
@@ -55,9 +54,8 @@ a=agent-a/agent-a-registration
 
 if [ "${ROLES:-0}" = 1 ]; then
   step "Register two agents whose accounts are bootstrap owners, as before this change"
-  # With unregister on, the old accounts already own their atespace. Off is the harder case.
-  add_agent agent-a --set unregister.enabled=false & pid_a=$!
-  add_agent agent-b --set unregister.enabled=false & pid_b=$!
+  add_agent agent-a & pid_a=$!
+  add_agent agent-b & pid_b=$!
   wait_agents "$pid_a=agent-a" "$pid_b=agent-b"
   as "$a" get actor agent-b -a agent-b -o json >/dev/null || fail "an old account cannot read another agent, so the test proves nothing"
   as "$a" get atespaces >/dev/null || fail "an old account is no global owner, so the test proves nothing"
@@ -66,7 +64,11 @@ if [ "${ROLES:-0}" = 1 ]; then
   log "the account of agent-a reads the actor of agent-b"
 
   step "Move to one bootstrap owner, the operator"
+  old_pods="$(kubectl -n ate-system get pods -l app=ate-api-server -o name)"
   install_chart >>"$logs/helm-install.log" 2>&1 || fail "the install with one bootstrap owner did not finish"
+  # An old pod answers with the old list until it ends.
+  # shellcheck disable=SC2086 # one argument for each pod
+  kubectl -n ate-system wait $old_pods --for=delete --timeout=300s >/dev/null || fail "an old pod of ate-api-server did not end"
   must_refuse "the old owner ate-client lists the atespaces" ate-system/ate-client get atespaces
   must_refuse "the old account of agent-a lists the atespaces" "$a" get atespaces
   must_refuse "the old account of agent-a reads agent-b" "$a" get actor agent-b -a agent-b
@@ -132,7 +134,8 @@ as agent-a/start resume actor run-time -a agent-a >/dev/null || fail "an editor 
 install_operator agent-b=agent-b/agent-b-registration
 unregister() {
   kubectl -n agent-a delete job agent-a-registration-substrate-registrat-unregister --ignore-not-found --wait >/dev/null
-  registration_release agent-a helm template agent-a-registration charts/substrate-registration -s templates/unregister-job.yaml | kubectl -n agent-a apply -f - >/dev/null
+  registration_release agent-a helm template agent-a-registration charts/substrate-registration \
+    --set unregister.enabled=true --set unregister.exclusiveAtespaces=true -s templates/configmap.yaml -s templates/unregister-job.yaml | kubectl -n agent-a apply -f - >/dev/null
   kubectl -n agent-a wait --for=condition=complete job --all --timeout=300s >/dev/null || { agent_log agent-a | tail -20; fail "the unregister hook failed"; }
 }
 unregister

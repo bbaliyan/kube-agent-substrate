@@ -106,6 +106,31 @@ tests:
           value: |
             pr-review reviews pr-review-453ef36640 4f53cda18c template
 
+  - it: plans a template-only entry that turns the golden snapshot off, with the template name of the substrate-actor chart
+    template: templates/configmap.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - {name: probe, atespace: probes, templateOnly: true, goldenSnapshot: false, actorNameFile: true}
+    asserts:
+      - matchRegex:
+          path: data.plan
+          pattern: '^probe probes probe-[0-9a-f]{10} 4f53cda18c template-no-golden\n$'
+
+  - it: gives a new template name for the name file and for no golden snapshot, and the old name when both have the default
+    template: templates/configmap.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - {name: probe, atespace: probes}
+        - {name: probe, atespace: probes, actorNameFile: false, goldenSnapshot: true}
+        - {name: probe, atespace: probes, actorNameFile: true}
+        - {name: probe, atespace: probes, templateOnly: true, goldenSnapshot: false}
+    asserts:
+      - matchRegex:
+          path: data.plan
+          pattern: '^probe probes probe-ccbf683b75 \S+ cold\nprobe probes probe-ccbf683b75 \S+ cold\nprobe probes probe-\w+ \S+ cold\nprobe probes probe-\w+ \S+ template-no-golden\n$'
+
   - it: runs the pinned image with the service account token as the credential
     template: templates/job.yaml
     asserts:

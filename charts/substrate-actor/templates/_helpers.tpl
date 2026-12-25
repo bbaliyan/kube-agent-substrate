@@ -7,9 +7,11 @@ substrate.actor: {{ .actor.name }}
 
 {{- /* An ActorTemplate is immutable, so its name carries a hash of what it holds: the fields of the actor that make the template (the pick below), and the snapshot location. A field that is not in the pick, such as warm or egress, never changes the name. The substrate-registration chart builds the same name from the same values. */ -}}
 {{- define "substrate-actor.templateName" -}}
-{{- $actor := pick .actor "name" "atespace" "image" "command" "args" "env" "workerSelector" "resources" "wakeupProbe" "egressTrustBundle" "durableDirs" -}}
+{{- $actor := pick .actor "name" "atespace" "image" "command" "args" "env" "workerSelector" "resources" "wakeupProbe" "egressTrustBundle" "durableDirs" "actorNameFile" "goldenSnapshot" -}}
 {{- if not .actor.egressTrustBundle }}{{- $actor = omit $actor "egressTrustBundle" -}}{{- end -}}
 {{- if not .actor.durableDirs }}{{- $actor = omit $actor "durableDirs" -}}{{- end -}}
+{{- if not .actor.actorNameFile }}{{- $actor = omit $actor "actorNameFile" -}}{{- end -}}
+{{- if ne (toString .actor.goldenSnapshot) "false" }}{{- $actor = omit $actor "goldenSnapshot" -}}{{- end -}}
 {{- $inputs := dict "actor" $actor "snapshotStorageLocation" .root.Values.snapshotStorageLocation -}}
 {{- printf "%s-%s" (.actor.name | trunc 52 | trimSuffix "-") (toJson $inputs | sha256sum | trunc 10) -}}
 {{- end -}}
@@ -46,11 +48,15 @@ containers:
       port: {{ .port }}
     timeoutSeconds: {{ .timeoutSeconds | default 30 }}
 {{- end }}
-{{- if or .actor.egressTrustBundle .actor.durableDirs }}
+{{- if or .actor.egressTrustBundle .actor.actorNameFile .actor.durableDirs }}
   volumeMounts:
 {{- if .actor.egressTrustBundle }}
   - name: egress-trust-bundle
     mountPath: /run/ate/egress-trust-bundle
+{{- end }}
+{{- if .actor.actorNameFile }}
+  - name: actor-name
+    mountPath: /run/ate/actor
 {{- end }}
 {{- range $name, $path := .actor.durableDirs }}
   - name: {{ $name }}
@@ -60,6 +66,10 @@ containers:
 snapshotConfig:
   storageLocation: {{ .root.Values.snapshotStorageLocation }}
   preferredFidelity: SNAPSHOT_FIDELITY_MEMORY
+{{- if eq (toString .actor.goldenSnapshot) "false" }}
+  goldenSnapshotConfig:
+    mode: GOLDEN_SNAPSHOT_MODE_DISABLED
+{{- end }}
 {{- with .actor.resources }}
 resources:
   limits:
@@ -70,7 +80,7 @@ resources:
     memoryBytes: {{ . | int64 }}
 {{- end }}
 {{- end }}
-{{- if or .actor.egressTrustBundle .actor.durableDirs }}
+{{- if or .actor.egressTrustBundle .actor.actorNameFile .actor.durableDirs }}
 volumes:
 {{- if .actor.egressTrustBundle }}
 - name: egress-trust-bundle
@@ -81,6 +91,15 @@ volumes:
         - egress-mitm.ate.dev
         - system-roots.ate.dev
         path: trust-bundle.pem
+{{- end }}
+{{- if .actor.actorNameFile }}
+- name: actor-name
+  systemInfo:
+    dataSources:
+    - actorMetadata:
+        items:
+        - field: ACTOR_METADATA_FIELD_NAME
+          path: name
 {{- end }}
 {{- range $name, $_ := .actor.durableDirs }}
 - name: {{ $name }}

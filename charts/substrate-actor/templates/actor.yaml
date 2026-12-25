@@ -1,3 +1,5 @@
+{{- $names := list }}
+{{- range .Values.actors }}{{ $names = append $names (printf "%s-actor" .name) }}{{ end }}
 {{- range $actor := .Values.actors }}
 {{- $ctx := dict "root" $ "actor" $actor }}
 {{- $template := include "substrate-actor.template" $ctx }}
@@ -20,4 +22,23 @@ data:
   egress-policy.json: |
     {{- include "substrate-actor.egressJson" $ctx | nindent 4 }}
   {{- end }}
+{{- with $actor.client }}
+{{- if has .configMap $names }}{{ fail (printf "client.configMap of the entry %s: another ConfigMap of this release has the name %s" $actor.name .configMap) }}{{ end }}
+{{- $names = append $names .configMap }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .configMap | quote }}
+  labels:
+    {{- include "substrate-actor.labels" $ctx | nindent 4 }}
+data:
+  template: {{ include "substrate-actor.templateName" $ctx }}
+  image: {{ $actor.image }}
+  {{- range $key, $value := .data }}
+  {{ $key | quote }}: {{ $value | quote }}
+  {{- end }}
+  egress-policy.yaml: |
+    {{- $egress | nindent 4 }}
+{{- end }}
 {{- end }}

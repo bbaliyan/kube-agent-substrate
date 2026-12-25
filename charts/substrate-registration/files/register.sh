@@ -9,13 +9,14 @@
 # /scripts/bindings holds one line for each member of an access binding: atespace, role and member.
 # With the argument "unregister" it removes them instead (see unregister below).
 # Input: /scripts/plan holds one line for each actor: name, atespace, template
-# name, egress hash and the mode: warm, cold or template. /actors/<name>/ holds template-name,
+# name, egress hash and the mode: warm, cold, template or template-no-golden. /actors/<name>/ holds template-name,
 # egress-hash, template.yaml and, if the actor has egress rules, egress-policy.json.
 # The template name carries a hash of the template. A different name on a live
 # actor means the actor must move to a new template. The egress policy has no
 # name hash: the script compares it with the live policy and updates it in place.
 # A template-only entry (mode "template") registers its template and waits for the golden
 # snapshot. It creates no actor and no egress policy: another client creates the actors.
+# With the mode "template-no-golden" the server builds no golden snapshot, so there is nothing to wait for.
 #
 # A sync never deletes an actor, and it never deletes a template that an actor uses. The state of an
 # actor decides what a sync does when the template of the plan differs from the template of the actor:
@@ -322,9 +323,11 @@ golden_snapshot_done() {
 # Registers the template of a template-only entry. Another client creates actors from it, and an
 # actor keeps the template it started from. So an older template is deleted only when no actor uses it.
 reconcile_template_only() {
-  local actor="$1" atespace="$2" template="$3" in_use
+  local actor="$1" atespace="$2" template="$3" mode="$4" in_use
   ensure_template "$actor" "$atespace" "$template"
-  wait_until "golden snapshot of template $atespace/$template" golden_snapshot_done "$atespace" "$template"
+  if [ "$mode" = "template" ]; then
+    wait_until "golden snapshot of template $atespace/$template" golden_snapshot_done "$atespace" "$template"
+  fi
   if [ -n "$GOLDEN_ERROR" ]; then
     log "FAILED: the golden snapshot of $atespace/$template failed: $GOLDEN_ERROR. The next run makes the template again."
     exit 1
@@ -524,10 +527,12 @@ reconcile() {
   WAIT_SECONDS="$ACTOR_DATA_WAIT_SECONDS" TIMEOUT_EXIT_CODE="$EXIT_NO_ACTOR_DATA" \
     wait_until "ConfigMap of actor $actor holds $template and $egress_hash" actor_data_current "$actor" "$template" "$egress_hash"
   ensure_atespace "$atespace"
-  if [ "$mode" = "template" ]; then
-    reconcile_template_only "$actor" "$atespace" "$template"
-    return 0
-  fi
+  case "$mode" in
+    template*)
+      reconcile_template_only "$actor" "$atespace" "$template" "$mode"
+      return 0
+      ;;
+  esac
 
   reconcile_actor "$actor" "$atespace" "$template"
   [ "$SETTLED" = 1 ] || return 0
@@ -718,7 +723,7 @@ unregister() {
       ;;
     esac
     [ "$EXCLUSIVE_ATESPACES" != true ] || continue
-    if [ "$mode" != "template" ]; then
+    if [[ "$mode" != template* ]]; then
       log "Delete actor $atespace/$actor"
       delete_object actor "$actor" -a "$atespace" || exit 1
     fi

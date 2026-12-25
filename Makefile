@@ -264,7 +264,7 @@ test-examples:
 	  chart=$${pair%%:*}; file=$$E/$${pair##*:}-values.yaml; \
 	  set --; case $$chart in actor|workers) ;; *) set -- --set image.digest=$$digest;; esac; \
 	  helm lint charts/substrate-$$chart -f $$file "$$@" >/dev/null; \
-	  helm template x charts/substrate-$$chart -f $$file "$$@" | kubeconform -strict -ignore-missing-schemas -summary >/dev/null; \
+	  helm template x charts/substrate-$$chart -n ate-system -f $$file "$$@" | kubeconform -strict -ignore-missing-schemas -summary >/dev/null; \
 	  echo "examples/onprem: $$chart renders with $$file"; \
 	done
 	helm template x charts/substrate-install -f examples/onprem/install-values.yaml -s templates/configmap.yaml | grep -q 'value: http://rustfs.rustfs.svc:9000$$'

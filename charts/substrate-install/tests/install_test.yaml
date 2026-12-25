@@ -238,6 +238,13 @@ tests:
       - failedTemplate:
           errorPattern: "bootstrapOwners"
 
+  - it: makes the operator the bootstrap owner by default
+    template: templates/configmap.yaml
+    asserts:
+      - matchRegex:
+          path: data["substrate-install.yaml"]
+          pattern: "bootstrapOwners: system:serviceaccount:ate-system:substrate-operator\n"
+
   - it: refuses an install that names no bootstrap owner, because upstream then takes ate-client
     template: templates/configmap.yaml
     set:

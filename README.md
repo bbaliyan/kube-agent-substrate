@@ -451,7 +451,7 @@ The account of a registration release must not own the control plane. Only one a
 
 To set it up:
 
-1. Set `config.ateapi.authz.bootstrapOwners` of `substrate-install` to `system:serviceaccount:ate-system:substrate-operator`. A set list replaces the default of upstream, which is `ate-client`. Do not keep `ate-client`: each user of `kubectl ate` can act as it.
+1. Set `config.ateapi.authz.bootstrapOwners` of `substrate-install` to `system:serviceaccount:ate-system:substrate-operator`, which is also the default of the chart. Do not add `ate-client`: each user of `kubectl ate` can act as it.
 2. Set `config.preview` to `PerTemplateSnapshotLocation`. Each template names its snapshot location, and the server accepts that only with this preview gate.
 3. Copy `examples/onprem/operator-values.yaml`. Add one entry to `accessBindings` for each atespace, with the role `owner` and the account of its registration release.
 4. Label the namespace of each registration release with `ate.dev/api-access=true` (see [Access of the Job](#access-of-the-job)).

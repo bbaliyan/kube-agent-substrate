@@ -640,12 +640,13 @@ owner_namespaces() {
 #   not listed  no member can be in the namespace of a listed instance. That instance would reach the old actors.
 #   listed      each member is in the namespace of a listed owner, or the bindings of this release name it.
 verify_atespaces() {
-  local names name foreign
+  local listed names name foreign
   fetch get atespaces || return 0
   names=$(jq -r '.atespaces[]? | .metadata.name' <<<"$FETCHED")
+  listed=$(cut -d' ' -f1 "$BINDINGS")
   while IFS= read -r -u 4 name; do
     [ -n "$name" ] || continue
-    if cut -d' ' -f1 "$BINDINGS" | grep -qxF -- "$name"; then
+    if grep -qxF -- "$name" <<<"$listed"; then
       fetch get access-policy -a "$name" || continue
       foreign=$(jq -r --arg atespace "$name" --argjson namespaces "$(owner_namespaces "$name")" --rawfile named "$BINDINGS" '
         .bindings[]? | .role as $role | .members[]?

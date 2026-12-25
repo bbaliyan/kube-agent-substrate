@@ -713,6 +713,10 @@ expect_calls "update access-policy bare
 " "a binding with no members list takes the member"
 check_access bare '.bindings[0].members == ["user:system:serviceaccount:pr-agent:substrate-idle-suspend"]' "the member is the only one of the binding"
 
+# "grep -q" ends at the first match. In a pipe the writer can then die of SIGPIPE, and pipefail reads the match as none.
+if grep -nE '\| *(grep -[a-zA-Z]*q|head)' "$here/../files/register.sh"; then echo "FAIL: a pipe into a reader that ends early" >&2; exit 1; fi
+echo "ok: no pipe ends in a reader that ends early"
+
 # Unregister: the actor, then its templates. NotFound is success. The atespace stays, and with it the role of the account.
 configure "$t1" two
 rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*

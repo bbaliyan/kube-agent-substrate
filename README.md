@@ -459,8 +459,10 @@ To set it up:
 
 To add an agent, add its entry to the operator values and install the release of the agent. The order does not matter, because the Job of the agent waits for its role. To remove an agent:
 
-1. Remove its entry from the operator values, and delete its release. The `unregister` hook empties the atespace.
-2. When the release is gone, sync the operator again. It deletes the empty atespace.
+1. Delete its release, and wait until it is gone. The `unregister` hook empties the atespace.
+2. Remove its entry from the operator values, and sync the operator. It deletes the empty atespace.
+
+In the other order, the operator can delete the empty atespace, and with it the role of the account, before the hook ends. Then each try of the hook fails with `PermissionDenied`. If this happens, add the entry again and sync the operator: the hook gets its role back and succeeds.
 
 None of these steps changes `bootstrapOwners`, so the control plane does not restart.
 

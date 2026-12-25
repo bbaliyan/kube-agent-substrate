@@ -1,0 +1,17 @@
+# One small agent for roles.sh. The script sets the name, the atespace and the image.
+snapshotStorageLocation: s3://snapshots/actors
+actors:
+  - name: agent
+    atespace: agent
+    command: [/counter]
+    workerSelector:
+      workload: counter
+    resources:
+      cpuMillicores: 500
+      memoryBytes: 268435456
+    wakeupProbe:
+      path: /readyz
+      port: 80
+    egress:
+      - protocol: https
+        hostnames: [example.com]

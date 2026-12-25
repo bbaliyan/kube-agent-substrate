@@ -32,8 +32,16 @@
 #   other      busy (for example running): leave it. A later sync moves it once it is suspended.
 # A held or busy actor stays as it is, with its egress policy and its templates, and the Job fails
 # with the reason after the other actors and the bindings are done. A wait that times out holds the actor and
-# does not stop the Job. Only "unregister" deletes actors, and only those of its own plan. Every step reads the
-# live state first and a retry is safe.
+# does not stop the Job. Only "unregister" deletes actors: those of its own plan, or every actor of its atespaces when
+# EXCLUSIVE_ATESPACES is true. Every step reads the live state first and a retry is safe.
+#
+# Rights: only a global owner can create an atespace. The operator release (OPERATOR=true) creates each one and sets its
+# owners to exactly those of /scripts/bindings. So the Job of an agent waits for that role, and never needs a right
+# outside its own atespace. The operator also deletes each atespace that /scripts/bindings does not list, if it is empty.
+# It fails when an account can reach an atespace that it must not reach (see verify_atespaces and verify_global_policy).
+#
+# Every call goes to the Service of the API. Without --endpoint, kubectl ate forwards a port to a pod, and the right to
+# do that reaches every pod of the control plane, also the listeners of the egress gateway that trust each caller.
 #
 # A template is kept while an actor of the same atespace uses it. The check lists the actors of the atespace of
 # the entry. It does not list other atespaces, because the Job holds roles in the atespaces of its own entries and
@@ -46,6 +54,8 @@ ACTORS_DIR="${ACTORS_DIR:-/actors}"
 PLAN="${PLAN:-/scripts/plan}"
 BINDINGS="${BINDINGS:-/scripts/bindings}"
 TOKEN_FILE="${TOKEN_FILE:-/var/run/ate/token}"
+EXCLUSIVE_ATESPACES="${EXCLUSIVE_ATESPACES:-false}"
+OPERATOR="${OPERATOR:-false}"
 WAIT_SECONDS="${WAIT_SECONDS:-900}"
 ACTOR_DATA_WAIT_SECONDS="${ACTOR_DATA_WAIT_SECONDS:-300}"
 POLL_SECONDS="${POLL_SECONDS:-5}"
@@ -54,7 +64,9 @@ export ATE_NAMESPACE="$NS"
 
 BUSY=()
 HELD=()
+FAILED=0
 SETTLED=1
+DELETED=0
 TRANSIENT_TIMED_OUT=0
 SEEN_ATESPACES=" "
 LAST_ERROR=""
@@ -67,7 +79,7 @@ log() { printf '%s\n' "$*"; }
 # --preview lets the client use the preview features that the server enables. The template
 # of the substrate-actor chart names its own snapshot location, which needs the gate
 # PerTemplateSnapshotLocation on the server and the client flag.
-ate() { kubectl-ate --preview --token-file "$TOKEN_FILE" "$@"; }
+ate() { kubectl-ate --preview --endpoint "dns:///api.$NS.svc:443" --token-file "$TOKEN_FILE" "$@"; }
 
 # Fails with the error text, except when the error says the object is missing.
 # The text of a gRPC status error holds its code. Only stdout is parsed as JSON.
@@ -106,6 +118,10 @@ wait_until() {
     if [ "$SECONDS" -ge "$deadline" ]; then
       log "Timed out after $WAIT_SECONDS seconds: $what"
       [ -z "$LAST_ERROR" ] || log "Last error: $LAST_ERROR"
+      case "$LAST_ERROR" in *Unavailable* | *DeadlineExceeded*)
+        log "If ate-api-server is ready, verify that this namespace has the label ate.dev/api-access=true. Without it, a NetworkPolicy drops the calls."
+        ;;
+      esac
       exit "${TIMEOUT_EXIT_CODE:-1}"
     fi
     sleep "$POLL_SECONDS"
@@ -133,16 +149,13 @@ wait_transient() {
   done
 }
 
-# kubectl ate finds a ready pod of ate-api-server, so a successful read shows the API is up.
-api_available() {
-  LAST_ERROR=$(ate get atespaces -o json 2>&1 >/dev/null) || return 1
-}
-
-# The unregister hook holds the owner role in its own atespaces only, so the global list answers
-# PermissionDenied. A read of one of its atespaces shows the API is up: success and NotFound both count.
-atespace_readable() {
+# Reads an atespace and sets ATESPACE to found, missing or denied. It fails when the server gives none of these answers.
+# An account with no role in an atespace gets PermissionDenied, also when the atespace does not exist.
+read_atespace() {
+  ATESPACE=found
   LAST_ERROR=$(ate get atespace "$1" -o json 2>&1 >/dev/null) || case "$LAST_ERROR" in
-    *NotFound*) LAST_ERROR="" ;;
+    *NotFound*) ATESPACE=missing ;;
+    *PermissionDenied*) ATESPACE=denied ;;
     *) return 1 ;;
   esac
 }
@@ -153,13 +166,21 @@ actor_data_current() {
     [ "$(cat "$ACTORS_DIR/$1/egress-hash" 2>/dev/null)" = "$3" ]
 }
 
+atespace_ready() {
+  read_atespace "$1" || return 1
+  case "$ATESPACE" in
+    denied) return 1 ;;
+    missing)
+      log "Create atespace $1"
+      create atespace "$1"
+      ;;
+  esac
+}
+
 ensure_atespace() {
   case "$SEEN_ATESPACES" in *" $1 "*) return 0 ;; esac
   SEEN_ATESPACES="$SEEN_ATESPACES$1 "
-  if ! fetch get atespace "$1"; then
-    log "Create atespace $1"
-    create atespace "$1"
-  fi
+  wait_until "ate-api-server answers, and this account has a role in atespace $1" atespace_ready "$1"
 }
 
 # The server never builds a failed golden snapshot again. So a template whose build failed in an earlier run is made
@@ -562,37 +583,161 @@ reconcile_binding() {
   exit 1
 }
 
-# Removes what the plan registered: each actor, its templates, and then each atespace that is empty.
+# Sets the owners of an atespace to exactly the given members, one per line. An account that is no longer an owner also
+# loses its other roles there. If no old owner stays, the agent moved to another account, and every other binding goes
+# too, because the old owner wrote it. The Job of the new owner waits for its role and then writes its own bindings.
+reconcile_owners() {
+  local atespace="$1" owners live out attempt
+  owners=$(jq -Rn -c '[inputs | select(. != "")] | unique' <<<"$2")
+  ensure_atespace "$atespace"
+  for attempt in 1 2 3 4 5; do
+    if ! live=$(ate get access-policy -a "$atespace" -o json 2>"$WORK/stderr"); then
+      cat "$WORK/stderr" >&2
+      exit 1
+    fi
+    if [ -z "$live" ]; then
+      log "Create access policy of $atespace: owner for $owners"
+      jq -n --argjson owners "$owners" '{bindings: [{role: "owner", members: $owners}]}' >"$WORK/policy.json"
+      create access-policy -a "$atespace" -f "$WORK/policy.json"
+      continue
+    fi
+    if jq -e --argjson owners "$owners" '[.bindings[]? | select(.role == "owner") | .members[]?] | unique == $owners' <<<"$live" >/dev/null; then
+      return 0
+    fi
+    log "Set the owners of $atespace to $owners. They were: $(jq -c '[.bindings[]? | select(.role == "owner") | .members[]?]' <<<"$live")"
+    jq --argjson owners "$owners" '
+      [.bindings[]? | select(.role == "owner") | .members[]?] as $old
+      | ($old - $owners) as $gone
+      | (if $old != [] and $gone == $old then [] else
+          [.bindings[]? | select(.role != "owner") | .members = ((.members // []) - $gone) | select(.members != [])] end) as $others
+      | .bindings = [{role: "owner", members: $owners}] + $others' <<<"$live" >"$WORK/policy.json"
+    if out=$(ate update access-policy -a "$atespace" -f "$WORK/policy.json" 2>&1); then
+      log "$out"
+      continue
+    fi
+    case "$out" in
+      *Aborted*) sleep "$POLL_SECONDS" ;;
+      *)
+        printf '%s\n' "$out" >&2
+        exit 1
+        ;;
+    esac
+  done
+  log "FAILED: the access policy of $atespace did not take the owners $owners after 5 tries."
+  exit 1
+}
+
+# Prints the namespaces of the listed owners as a JSON array: of one atespace, or of all with no argument.
+owner_namespaces() {
+  jq -Rnc --arg atespace "${1:-}" '
+    [inputs | split(" ") | select(.[1] == "owner" and ($atespace == "" or .[0] == $atespace)) | .[2]
+      | capture("^user:system:serviceaccount:(?<namespace>[^:]+):").namespace] | unique' <"$BINDINGS"
+}
+
+# Deletes each atespace that the bindings do not list, if it is empty. The server refuses the delete of any other one,
+# so no actor is lost. The unregister hook of its agent empties it, and needs its role for that, so the role stays.
+# Then it verifies who can reach each atespace that stays, because the owner of an atespace writes its policy:
+#   not listed  no member can be in the namespace of a listed instance. That instance would reach the old actors.
+#   listed      each member is in the namespace of a listed owner, or the bindings of this release name it.
+verify_atespaces() {
+  local listed names name foreign
+  fetch get atespaces || return 0
+  names=$(jq -r '.atespaces[]? | .metadata.name' <<<"$FETCHED")
+  listed=$(cut -d' ' -f1 "$BINDINGS")
+  while IFS= read -r -u 4 name; do
+    [ -n "$name" ] || continue
+    if grep -qxF -- "$name" <<<"$listed"; then
+      fetch get access-policy -a "$name" || continue
+      foreign=$(jq -r --arg atespace "$name" --argjson namespaces "$(owner_namespaces "$name")" --rawfile named "$BINDINGS" '
+        .bindings[]? | .role as $role | .members[]?
+        | select([capture("^user:system:serviceaccount:(?<namespace>[^:]+):").namespace] - $namespaces != [] or (startswith("user:system:serviceaccount:") | not))
+        | select("\($atespace) \($role) \(.)" as $line | $named | split("\n") | index($line) == null)
+        | "  \($role): \(.)"' <<<"$FETCHED")
+      [ -n "$foreign" ] || continue
+      log "FAILED: these accounts have a role in atespace $name, but they are not in the namespace of its instance, and accessBindings of the operator does not name them:"
+    else
+      log "Atespace $name is not in the list. Delete it, if it is empty."
+      if delete_object atespace "$name"; then continue; fi
+      fetch get access-policy -a "$name" || continue
+      log "Atespace $name stays with its objects. These accounts have a role in it:"
+      jq -r '.bindings[]? | .role as $role | .members[]? | "  \($role): \(.)"' <<<"$FETCHED"
+      foreign=$(jq -r --argjson namespaces "$(owner_namespaces)" '
+        .bindings[]? | .role as $role | .members[]?
+        | select([capture("^user:system:serviceaccount:(?<namespace>[^:]+):").namespace] | . != [] and . - $namespaces == [])
+        | "  \($role): \(.)"' <<<"$FETCHED")
+      [ -n "$foreign" ] || continue
+      log "FAILED: atespace $name is not in the list, but these accounts in the namespace of a listed instance have a role in it:"
+    fi
+    log "$foreign"
+    FAILED=1
+  done 4<<<"$names"
+}
+
+# The global policy gives a role in every atespace. This Job writes none, so whoever is in it was put there by another
+# owner, for example by an agent account that was a bootstrap owner before the operator existed.
+verify_global_policy() {
+  local granted
+  fetch get access-policy --global || return 0
+  granted=$(jq -r '.bindings[]? | .role as $role | .members[]? | "  \($role): \(.)"' <<<"$FETCHED")
+  [ -n "$granted" ] || return 0
+  log "FAILED: the global access policy gives these accounts a role in every atespace, and the operator did not write it:"
+  log "$granted"
+  FAILED=1
+}
+
+# Deletes every actor, template and tag of an atespace, whoever made them. The actors go first, because the server needs
+# the template to delete the volumes of an actor. Only for an atespace that no other release uses.
+empty_atespace() {
+  local atespace="$1" entry names name
+  for entry in actor:actors actor-template:actorTemplates tag:tags; do
+    fetch get "${entry%:*}s" -a "$atespace" || continue
+    # A plain assignment, so a list that jq cannot read stops the script.
+    names=$(jq -r --arg key "${entry#*:}" '.[$key][]? | .metadata.name' <<<"$FETCHED")
+    while IFS= read -r -u 4 name; do
+      [ -n "$name" ] || continue
+      log "Delete ${entry%:*} $atespace/$name"
+      DELETED=$((DELETED + 1))
+      delete_object "${entry%:*}" "$name" -a "$atespace" || exit 1
+    done 4<<<"$names"
+  done
+}
+
+# Removes what the plan registered: each actor, then its templates. A template that another actor uses stays.
 # A template-only entry has no actor of its own, so the hook deletes only its templates.
-# It runs as the PreDelete hook, only when unregister.enabled is true. The atespace delete needs the
-# owner role, which the Job holds in each atespace (see the bindings). An atespace that another
-# agent still uses answers FailedPrecondition, and the script leaves it. Each step accepts NotFound.
+# With EXCLUSIVE_ATESPACES it empties each atespace, so the actors that a client created at run time go too.
+# It runs as the PreDelete hook, only when unregister.enabled is true. It keeps the atespace and its access policy, so
+# the account keeps its role, and a repeat finds nothing and succeeds. The operator deletes an empty atespace.
+# Each step accepts NotFound. Any other error fails the hook, and Argo CD keeps the Application.
 unregister() {
-  local actor atespace mode atespaces=" " first in_use
-  read -r _ first _ <"$PLAN" || true
-  if [ -z "$first" ]; then
-    log "The plan is empty. Nothing to unregister."
-    return 0
-  fi
-  wait_until "ate-api-server in $NS is not available" atespace_readable "$first"
+  local actor atespace mode atespaces=" " in_use
   while read -r -u 3 actor atespace _ _ mode; do
     [ -n "$actor" ] || continue
+    case "$atespaces" in *" $atespace "*) ;; *)
+      wait_until "ate-api-server answers for atespace $atespace" read_atespace "$atespace"
+      atespaces="$atespaces$atespace "
+      ;;
+    esac
+    [ "$EXCLUSIVE_ATESPACES" != true ] || continue
     if [ "$mode" != "template" ]; then
       log "Delete actor $atespace/$actor"
       delete_object actor "$actor" -a "$atespace" || exit 1
     fi
-    # A fresh list after the delete, as a plain assignment: a failed list stops the hook. A template that an actor
-    # of another agent or client uses stays, and then the atespace is not empty and stays too.
+    # A fresh list after the delete, as a plain assignment: a failed list stops the hook.
     in_use=$(templates_in_use "$atespace")
     delete_old_templates "$actor" "$atespace" "" "$in_use"
-    case "$atespaces" in *" $atespace "*) ;; *) atespaces="$atespaces$atespace " ;; esac
   done 3<"$PLAN"
-  for atespace in $atespaces; do
-    log "Delete atespace $atespace"
-    if delete_object atespace "$atespace"; then :; else
-      log "Atespace $atespace is not empty. Another agent uses it, so it stays."
-    fi
-  done
+  if [ "$EXCLUSIVE_ATESPACES" = true ]; then
+    for atespace in $atespaces; do
+      empty_atespace "$atespace"
+      # The second pass proves it. A client can create an actor after the first list.
+      DELETED=0
+      empty_atespace "$atespace"
+      if [ "$DELETED" -gt 0 ]; then
+        log "FAILED: a client still creates objects in atespace $atespace. The next try deletes them."
+        exit 1
+      fi
+    done
+  fi
   log "Unregistration done."
 }
 
@@ -601,18 +746,31 @@ if [ "${1:-}" = unregister ]; then
   exit 0
 fi
 
-wait_until "ate-api-server in $NS is not available" api_available
 while read -r -u 3 actor atespace template egress_hash mode; do
   [ -n "$actor" ] || continue
   reconcile "$actor" "$atespace" "$template" "$egress_hash" "${mode:-cold}"
 done 3<"$PLAN"
 
 # The bindings come before the busy check, so a busy actor does not hold back a grant.
+if [ "$OPERATOR" = true ]; then
+  # A plain assignment, so a list that cannot be read stops the script.
+  owned=$(awk '$2 == "owner" {print $1}' "$BINDINGS" | sort -u)
+  while IFS= read -r -u 4 atespace; do
+    [ -n "$atespace" ] || continue
+    reconcile_owners "$atespace" "$(awk -v atespace="$atespace" '$1 == atespace && $2 == "owner" {print $3}' "$BINDINGS")"
+  done 4<<<"$owned"
+fi
 if [ -s "$BINDINGS" ]; then
   while read -r -u 3 atespace role member; do
     [ -n "$atespace" ] || continue
+    [ "$OPERATOR$role" != trueowner ] || continue
     reconcile_binding "$atespace" "$role" "$member"
   done 3<"$BINDINGS"
+fi
+
+if [ "$OPERATOR" = true ]; then
+  verify_atespaces
+  verify_global_policy
 fi
 
 # A busy or held actor keeps its old template and its state. The Job fails so the drift is visible in Argo CD.
@@ -624,7 +782,10 @@ if [ "${#HELD[@]}" -gt 0 ]; then
   log "FAILED: the sync left these actors as they are:"
   printf '  %s\n' "${HELD[@]}"
 fi
-if [ "${#BUSY[@]}" -gt 0 ] || [ "${#HELD[@]}" -gt 0 ]; then
+if [ "$FAILED" = 1 ]; then
+  log "Remove these roles, or name the accounts in accessBindings, and sync again. The README of kube-agent-substrate gives the commands: Correct an access policy."
+fi
+if [ "$FAILED" = 1 ] || [ "${#BUSY[@]}" -gt 0 ] || [ "${#HELD[@]}" -gt 0 ]; then
   exit 1
 fi
 log "Registration done."

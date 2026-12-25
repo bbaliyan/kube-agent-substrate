@@ -49,6 +49,7 @@ spec:
             - {name: WAIT_SECONDS, value: {{ .Values.waitSeconds | quote }}}
             - {name: ACTOR_DATA_WAIT_SECONDS, value: {{ .Values.actorDataWaitSeconds | quote }}}
             - {name: TOKEN_FILE, value: /var/run/ate/token}
+            - {name: OPERATOR, value: {{ .Values.operator | quote }}}
           {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
@@ -57,7 +58,9 @@ spec:
             {{- include "substrate-registration.containerSecurity" . | nindent 12 }}
           volumeMounts:
             - {name: scripts, mountPath: /scripts, readOnly: true}
+            {{- if .Values.actors }}
             - {name: actors, mountPath: /actors, readOnly: true}
+            {{- end }}
             - {name: ate-api, mountPath: /var/run/ate, readOnly: true}
             - {name: tmp, mountPath: /tmp}
       volumes:
@@ -75,6 +78,7 @@ spec:
                   audience: api.{{ .Values.substrate.namespace }}.svc
                   expirationSeconds: 3600
                   path: token
+        {{- if .Values.actors }}
         # One directory for each actor, filled from the ConfigMap of the substrate-actor chart.
         # The ConfigMap is optional so the Job starts before it exists, and the script waits for it.
         - name: actors
@@ -90,3 +94,4 @@ spec:
                     - {key: template.yaml, path: {{ $actor.name }}/template.yaml}
                     - {key: egress-policy.json, path: {{ $actor.name }}/egress-policy.json}
               {{- end }}
+        {{- end }}

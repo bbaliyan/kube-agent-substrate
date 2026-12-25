@@ -126,6 +126,7 @@
     },
     "config": {
       "type": "object",
+      "required": ["ateapi"],
       "additionalProperties": false,
       "description": "Body of the SubstrateInstall document. The chart owns images and sandboxClasses.",
       "properties": {
@@ -161,7 +162,24 @@
           }
         },
         "ingressAllowedSPIFFEIDs": { "type": "string" },
-        "ateapi": { "type": "object" },
+        "ateapi": {
+          "type": "object",
+          "required": ["authz"],
+          "properties": {
+            "authz": {
+              "type": "object",
+              "required": ["bootstrapOwners"],
+              "properties": {
+                "bootstrapOwners": {
+                  "type": "string",
+                  "pattern": "^[^\\s,]+(,[^\\s,]+)*$",
+                  "not": { "pattern": "(^|,)(user:|\\*(,|$))" },
+                  "description": "Comma-separated principals that own the whole control plane, with no space, no prefix `user:` and no `*`. Name the operator only. Without it, upstream makes ate-client the owner."
+                }
+              }
+            }
+          }
+        },
         "podcert": { "type": "object" },
         "actorJWT": { "type": "object" },
         "otlpEndpoint": { "type": "string" },

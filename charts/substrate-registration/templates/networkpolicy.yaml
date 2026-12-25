@@ -1,0 +1,28 @@
+{{- if .Values.operator }}
+{{- if ne .Release.Namespace .Values.substrate.namespace }}
+{{- fail (printf "operator: true must be a release in the namespace %s, because its account owns the control plane" .Values.substrate.namespace) }}
+{{- end }}
+# The policy of upstream admits its own components, and the namespaces with the label ate.dev/api-access=true. This one
+# admits the Job of the operator, so the namespace of the control plane does not need that label for all of its pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "substrate-registration.fullname" . }}
+  labels:
+    {{- include "substrate-registration.labels" . | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector:
+    matchLabels:
+      app: ate-api-server
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              app.kubernetes.io/part-of: substrate-registration
+      ports:
+        - {protocol: TCP, port: 443}
+{{- end }}

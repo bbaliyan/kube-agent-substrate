@@ -43,6 +43,7 @@ spec:
             - {name: SUBSTRATE_NAMESPACE, value: {{ .Values.substrate.namespace | quote }}}
             - {name: WAIT_SECONDS, value: {{ .Values.waitSeconds | quote }}}
             - {name: TOKEN_FILE, value: /var/run/ate/token}
+            - {name: EXCLUSIVE_ATESPACES, value: {{ .Values.unregister.exclusiveAtespaces | quote }}}
           {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}

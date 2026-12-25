@@ -27,10 +27,10 @@ storage:
       secretName: snapshot-store-keys
 config:
   clusterSize: size0
-  # The release that holds the registration chart. Its account creates atespaces.
+  # The operator only (see operator-values.yaml). Never the account of an agent, and never ate-client.
   ateapi:
     authz:
-      bootstrapOwners: system:serviceaccount:ate-system:ate-client,system:serviceaccount:substrate-system:substrate-registration
+      bootstrapOwners: system:serviceaccount:ate-system:substrate-operator
   # Each client that calls atenet-router. Placeholder: use the identity of your gateway.
   ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/example/sa/frontend
   # Lets an actor template name its own snapshot location.

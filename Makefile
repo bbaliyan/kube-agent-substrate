@@ -9,7 +9,7 @@
 #
 # image, test-image and test-integration need Docker. test-integration also needs kubectl, helm, jq, curl and openssl. Run them on the host, not in the devenv image.
 # CI runs test-commit, test-image, test-image-registration, verify-release-upstream and test-integration.
-# Manual only, never in CI: test-integration-gateway, test-integration-policy-reload and test-upstream-provider-reload.
+# Manual only, never in CI: test-integration-gateway, test-integration-roles, test-integration-policy-reload and test-upstream-provider-reload.
 
 SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
@@ -21,7 +21,7 @@ REGISTRATION_IMAGE ?= substrate-registration:local
 PLATFORM ?=
 export REQUIRE_SIGNOFF := 0
 
-.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-integration-isolation test-upstream-provider-reload test-integration-policy-reload test-integration-gateway verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
+.PHONY: test-examples test-commit test-fast hooks lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-integration-isolation test-upstream-provider-reload test-integration-policy-reload test-integration-gateway test-integration-roles verify-release-upstream secrets commit-messages image test-image publish image-registration test-image-registration publish-registration test-integration
 
 test-commit: test-fast lint-yaml lint-pipelines lint-renovate charts test-charts test-register test-contract test-template-fields test-release-pins test-install-hash test-ready-pod test-policy-status test-integration-overlay test-integration-isolation test-examples commit-messages
 
@@ -205,6 +205,11 @@ test-integration-policy-reload:
 test-integration-gateway:
 	GATEWAY=1 bash tests/integration/run.sh
 
+# Manual only. CI runs the same steps at the end of test-integration, but not the move of an existing install: this
+# target first installs with the accounts of the agents as bootstrap owners, and then moves to the operator.
+test-integration-roles:
+	ROLES=1 bash tests/integration/run.sh
+
 # Reads the upstream state for the pins. Needs the network, gh and docker with buildx. It is not part of
 # test-commit. It checks that the tag points at the pinned commit, that both kubectl-ate files have the pinned
 # SHA256 and that the worker image tag has the pinned digest.
@@ -255,12 +260,12 @@ test-contract:
 test-examples:
 	set -e; E=examples/onprem; \
 	digest=sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd; \
-	for pair in install:install workers:workers actor:actors registration:actors; do \
+	for pair in install:install workers:workers actor:actors registration:actors registration:operator; do \
 	  chart=$${pair%%:*}; file=$$E/$${pair##*:}-values.yaml; \
 	  set --; case $$chart in actor|workers) ;; *) set -- --set image.digest=$$digest;; esac; \
 	  helm lint charts/substrate-$$chart -f $$file "$$@" >/dev/null; \
-	  helm template x charts/substrate-$$chart -f $$file "$$@" | kubeconform -strict -ignore-missing-schemas -summary >/dev/null; \
-	  echo "examples/onprem: $$chart renders"; \
+	  helm template x charts/substrate-$$chart -n ate-system -f $$file "$$@" | kubeconform -strict -ignore-missing-schemas -summary >/dev/null; \
+	  echo "examples/onprem: $$chart renders with $$file"; \
 	done
 	helm template x charts/substrate-install -f examples/onprem/install-values.yaml -s templates/configmap.yaml | grep -q 'value: http://rustfs.rustfs.svc:9000$$'
 	helm template x charts/substrate-install -f examples/onprem/install-values.yaml -s templates/configmap.yaml | grep -q 'patch-25-atelet-selinux'

@@ -39,6 +39,7 @@ printf '%s' "$token" | kubectl -n egress-secrets create secret generic api-token
 step "Register the probe actor"
 actors_args=(-f "$here/gateway/actors-values.yaml" --set "actors[0].image=$probe_image")
 install_actor || fail "the substrate-actor chart did not install"
+install_operator
 install_registration || { registration_job_log | tail -30; fail "the registration Job failed"; }
 refresh_token
 probe_state() { ate get actor egress-probe -a egress -o json | jq -r '.status.state // ""'; }

@@ -12,6 +12,7 @@
 # installs the credential provider, verifies the reload of its policy and stops before the snapshot steps.
 # GATEWAY=1 (make test-integration-gateway) installs the provider and runs gateway.sh in place of the snapshot steps:
 # requests of an actor through the egress gateway.
+# ROLES=1 (make test-integration-roles) runs roles.sh in place of the snapshot steps, from the old list of owners.
 # Set KEEP_CLUSTER=1 to keep the cluster and the registry. Set KIND to use a kind binary that you already have.
 #
 # Isolation: the run creates a kind cluster and a registry container, and deletes only those. It never deletes a
@@ -36,6 +37,7 @@ pinned() { sed -n "s/^$1: *//p" "$here/versions.yaml"; }
 
 if [ "${GATEWAY:-0}" = 1 ]; then default_cluster=substrate-int-gateway
 elif [ "${POLICY_RELOAD:-0}" = 1 ]; then default_cluster=substrate-int-policy
+elif [ "${ROLES:-0}" = 1 ]; then default_cluster=substrate-int-roles
 else default_cluster=substrate-int; fi
 cluster="${KIND_CLUSTER_NAME:-$default_cluster}"
 registry_name="$cluster-registry"
@@ -115,6 +117,9 @@ diagnose() {
   } >"$logs/diagnosis.txt" 2>&1 || true
   for job in $(kubectl -n "$release_ns" get jobs -o name 2>/dev/null); do
     kubectl -n "$release_ns" logs "$job" --all-containers --tail=-1 >"$logs/$(basename "$job").log" 2>&1 || true
+  done
+  for key in agent-a agent-b agent-c; do
+    kubectl -n "$key" logs -l app.kubernetes.io/part-of=substrate-registration --tail=-1 >"$logs/$key.log" 2>/dev/null || rm -f "$logs/$key.log"
   done
   # A log of the gateway test can hold its credential, so that mode saves and prints no log of these pods.
   if [ "${GATEWAY:-0}" != 1 ]; then
@@ -348,6 +353,7 @@ kubectl -n ate-system wait --for=condition=complete job/rustfs-bucket-init --tim
 
 step "Install the control plane with the substrate-install chart"
 kubectl create namespace "$release_ns" >/dev/null
+kubectl label namespace "$release_ns" ate.dev/api-access=true >/dev/null
 policy_values=()
 [ "${POLICY_RELOAD:-0}${GATEWAY:-0}" = 00 ] || policy_values=(-f "$here/credential-provider-values.yaml")
 install_chart() {
@@ -356,7 +362,13 @@ install_chart() {
     --set "image.repository=$cluster_base/substrate-install" --set "image.digest=$install_digest" \
     --wait --wait-for-jobs --timeout 20m "$@"
 }
-install_chart >"$logs/helm-install.log" 2>&1 || fail "the install did not finish (see the job logs)"
+first_values=()
+if [ "${ROLES:-0}" = 1 ]; then
+  printf 'config: {ateapi: {authz: {bootstrapOwners: "%s"}}}\n' \
+    system:serviceaccount:ate-system:ate-client,system:serviceaccount:agent-a:agent-a-registration,system:serviceaccount:agent-b:agent-b-registration >"$tmp/old-owners.yaml"
+  first_values=(-f "$tmp/old-owners.yaml")
+fi
+install_chart ${first_values[@]+"${first_values[@]}"} >"$logs/helm-install.log" 2>&1 || fail "the install did not finish (see the job logs)"
 kubectl -n ate-system get pods >"$logs/pods-after-install.txt"
 
 # One ready pod of ate-system by label, as JSON with its name, uid and restart count. It fails if there is not exactly one.
@@ -396,39 +408,41 @@ watch_provider() {
   }
 }
 
-step "Verify the native CA bundle of the egress gateway: mount, rotation and a malformed update"
-# This step checks what the kubelet projects into one gateway pod, and that the pod stays. It does not check what Envoy
-# trusts: the admin API of the gateway is not reachable from the test, so a rejection of a malformed bundle by Envoy is not asserted.
-kubectl -n ate-system rollout status deployment/atenet-egress --timeout=300s >/dev/null
-[ "$(kubectl -n ate-system get deployment atenet-egress -o json | jq -r '[.spec.template.spec.volumes[] | select(.name == "egress-upstream-ca") | .configMap.name] | first')" = egress-roots ] ||
-  fail "the egress gateway does not mount the ConfigMap egress-roots"
-# One pod for the whole step. The filter fails if a rollout leaves more than one pod, or if the pod is not ready.
-gateway_json="$(select_pod app=atenet-egress)" || fail "no single ready gateway pod: $(kubectl -n ate-system get pods -l app=atenet-egress --no-headers 2>&1 | tr '\n' ';')"
-gateway="$(jq -r .name <<<"$gateway_json")"
-gateway_uid="$(jq -r .uid <<<"$gateway_json")"
-gateway_restarts="$(jq -r .restarts <<<"$gateway_json")"
-gateway_unchanged() { pod_unchanged "$gateway" "$gateway_uid" "$gateway_restarts"; }
-gateway_roots() { kubectl -n ate-system exec "pod/$gateway" -c envoy -- cat /run/egress-upstream-ca/ca-bundle.pem; }
-gateway_roots_are() { gateway_roots 2>/dev/null | cmp -s - "$1"; }
-gateway_roots_are "$tmp/ca/ca1.pem" || fail "the file in $gateway is not the CA bundle of the ConfigMap"
-log "gateway pod $gateway ($gateway_uid) holds the first CA bundle as a file"
-cat "$tmp/ca/ca1.pem" "$tmp/ca/ca2.pem" >"$tmp/ca/both.pem"
-rotated_at=$SECONDS
-kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/both.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-wait_for 300 "the file in $gateway holds the rotated CA bundle" gateway_roots_are "$tmp/ca/both.pem"
-log "the rotated file reached $gateway after $((SECONDS - rotated_at)) seconds"
-gateway_unchanged || fail "the gateway pod $gateway changed during the rotation"
-# ate-setup checks a bundle only at install time, so the kubelet projects a malformed one. Upstream says that a running
-# gateway keeps its previous roots. The test records the Envoy log and asserts only that the file arrives and the pod stays.
-printf 'not a certificate\n' >"$tmp/ca/bad.pem"
-kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/bad.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-wait_for 300 "the file in $gateway holds the malformed bundle" gateway_roots_are "$tmp/ca/bad.pem"
-sleep 10
-kubectl -n ate-system logs "pod/$gateway" -c envoy --tail=200 >"$logs/egress-malformed-bundle.log" 2>&1 || true
-gateway_unchanged || fail "the gateway pod $gateway restarted or was replaced after a malformed bundle"
-log "a malformed bundle reached the file of $gateway and left the pod alone. Envoy's reaction is in egress-malformed-bundle.log, not asserted"
-kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/ca1.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-wait_for 300 "the file in $gateway holds the first CA bundle again" gateway_roots_are "$tmp/ca/ca1.pem"
+if [ "${ROLES:-0}" != 1 ]; then
+  step "Verify the native CA bundle of the egress gateway: mount, rotation and a malformed update"
+  # This step checks what the kubelet projects into one gateway pod, and that the pod stays. It does not check what Envoy
+  # trusts: the admin API of the gateway is not reachable from the test, so a rejection of a malformed bundle by Envoy is not asserted.
+  kubectl -n ate-system rollout status deployment/atenet-egress --timeout=300s >/dev/null
+  [ "$(kubectl -n ate-system get deployment atenet-egress -o json | jq -r '[.spec.template.spec.volumes[] | select(.name == "egress-upstream-ca") | .configMap.name] | first')" = egress-roots ] ||
+    fail "the egress gateway does not mount the ConfigMap egress-roots"
+  # One pod for the whole step. The filter fails if a rollout leaves more than one pod, or if the pod is not ready.
+  gateway_json="$(select_pod app=atenet-egress)" || fail "no single ready gateway pod: $(kubectl -n ate-system get pods -l app=atenet-egress --no-headers 2>&1 | tr '\n' ';')"
+  gateway="$(jq -r .name <<<"$gateway_json")"
+  gateway_uid="$(jq -r .uid <<<"$gateway_json")"
+  gateway_restarts="$(jq -r .restarts <<<"$gateway_json")"
+  gateway_unchanged() { pod_unchanged "$gateway" "$gateway_uid" "$gateway_restarts"; }
+  gateway_roots() { kubectl -n ate-system exec "pod/$gateway" -c envoy -- cat /run/egress-upstream-ca/ca-bundle.pem; }
+  gateway_roots_are() { gateway_roots 2>/dev/null | cmp -s - "$1"; }
+  gateway_roots_are "$tmp/ca/ca1.pem" || fail "the file in $gateway is not the CA bundle of the ConfigMap"
+  log "gateway pod $gateway ($gateway_uid) holds the first CA bundle as a file"
+  cat "$tmp/ca/ca1.pem" "$tmp/ca/ca2.pem" >"$tmp/ca/both.pem"
+  rotated_at=$SECONDS
+  kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/both.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  wait_for 300 "the file in $gateway holds the rotated CA bundle" gateway_roots_are "$tmp/ca/both.pem"
+  log "the rotated file reached $gateway after $((SECONDS - rotated_at)) seconds"
+  gateway_unchanged || fail "the gateway pod $gateway changed during the rotation"
+  # ate-setup checks a bundle only at install time, so the kubelet projects a malformed one. Upstream says that a running
+  # gateway keeps its previous roots. The test records the Envoy log and asserts only that the file arrives and the pod stays.
+  printf 'not a certificate\n' >"$tmp/ca/bad.pem"
+  kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/bad.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  wait_for 300 "the file in $gateway holds the malformed bundle" gateway_roots_are "$tmp/ca/bad.pem"
+  sleep 10
+  kubectl -n ate-system logs "pod/$gateway" -c envoy --tail=200 >"$logs/egress-malformed-bundle.log" 2>&1 || true
+  gateway_unchanged || fail "the gateway pod $gateway restarted or was replaced after a malformed bundle"
+  log "a malformed bundle reached the file of $gateway and left the pod alone. Envoy's reaction is in egress-malformed-bundle.log, not asserted"
+  kubectl -n ate-system create configmap egress-roots --from-file=ca.crt="$tmp/ca/ca1.pem" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  wait_for 300 "the file in $gateway holds the first CA bundle again" gateway_roots_are "$tmp/ca/ca1.pem"
+fi
 
 if [ "${POLICY_RELOAD:-0}" = 1 ]; then
   step "Verify the credential provider policy reload: grant, malformed file and revoke on one pod"
@@ -503,6 +517,22 @@ install_registration() {
     --set waitSeconds=300 --set backoffLimit=0 --set job.annotations=null \
     --wait --wait-for-jobs --timeout 15m "$@" >>"$logs/helm-registration.log" 2>&1
 }
+# The operator release: the one bootstrap owner creates each atespace and makes one account its only owner.
+# Each argument is <atespace>=<namespace>/<service account>. The atespace of the sample actor is always in the list.
+install_operator() { apply_operator "$@" || fail "the operator release failed"; }
+apply_operator() {
+  local entry bindings="[]"
+  for entry in "$sample_atespace=$release_ns/substrate-registration" "$@"; do
+    bindings="$(jq -c --arg atespace "${entry%%=*}" --arg account "${entry#*=}" \
+      '. + [{atespace: $atespace, role: "owner", members: ["user:system:serviceaccount:" + ($account | sub("/"; ":"))]}]' <<<"$bindings")"
+  done
+  helm upgrade --install operator-substrate-registration charts/substrate-registration -n ate-system \
+    --set "image.repository=$cluster_base/substrate-registration" --set "image.digest=$registration_digest" \
+    --set operator=true --set serviceAccount.name=substrate-operator --set backoffLimit=0 --set job.annotations=null --set-json "accessBindings=$bindings" \
+    --wait --wait-for-jobs --timeout 10m >>"$logs/helm-operator.log" 2>&1
+}
+sample_atespace=harness
+[ "${GATEWAY:-0}" != 1 ] || sample_atespace=egress
 # Runs the registration Job again on the same inputs: delete the finished Job, apply the chart.
 registration_job_log() {
   kubectl -n "$release_ns" logs -l app.kubernetes.io/part-of=substrate-registration --tail=-1
@@ -524,12 +554,23 @@ if [ "${GATEWAY:-0}" = 1 ]; then
   exit 0
 fi
 
+if [ "${ROLES:-0}" = 1 ]; then
+  # shellcheck source=tests/integration/roles.sh
+  . "$here/roles.sh"
+  step "Done"
+  log "Passed in $((SECONDS - started)) seconds. The snapshot steps are skipped in this mode."
+  printf '%s\n' "${timings[@]}" >"$logs/timings.txt"
+  exit 0
+fi
+
 actors_args=(-f "$here/actors-values.yaml" --set "actors[0].image=$counter_image")
 
 step "Register the sample actor with the substrate-registration chart"
 install_actor || fail "the substrate-actor chart did not install"
+install_operator
 install_registration || { registration_job_log | tail -30; fail "the registration Job failed"; }
 registration_job_log >"$logs/registration-run1.log"
+grep -q "Create atespace" "$logs/registration-run1.log" && fail "the account of an agent created an atespace"
 grep -q "Create actor harness/counter" "$logs/registration-run1.log" || fail "the first run did not create the actor"
 grep -q "Create egress policy of harness/counter" "$logs/registration-run1.log" || fail "the first run did not create the egress policy"
 grep -q "Registration done." "$logs/registration-run1.log" || fail "the Job did not end with Registration done."
@@ -715,6 +756,9 @@ kubectl describe node "$node" | sed -n '/^Allocatable:/,/^System Info:/p;/^Alloc
 log "CPU requested by all pods: ${requested}m of ${runner_cpu_millis}m on a runner (node allocatable: $(kubectl get node "$node" -o jsonpath='{.status.allocatable.cpu}') CPU, $(kubectl get node "$node" -o jsonpath='{.status.allocatable.memory}'))"
 grep -A4 'Resource *Requests' "$logs/node-requests.txt" | sed 's/^/  /'
 [ "$requested" -le "$runner_cpu_millis" ] || fail "the pods request ${requested}m CPU, more than the ${runner_cpu_millis}m of a CI runner"
+
+# shellcheck source=tests/integration/roles.sh
+. "$here/roles.sh"
 
 step "Done"
 log "Passed in $((SECONDS - started)) seconds."

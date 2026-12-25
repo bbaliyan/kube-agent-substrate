@@ -24,9 +24,8 @@ config:
       upstreamCABundleConfigMap: egress-roots
   ateapi:
     authz:
-      # The registration Job creates atespaces, so its account must be a bootstrap owner.
-      # The list keeps the default ate-client principal.
-      bootstrapOwners: system:serviceaccount:ate-system:ate-client,system:serviceaccount:substrate-system:substrate-registration
+      # The operator only. Its Job creates the atespaces and makes the account of each agent the owner of its own.
+      bootstrapOwners: system:serviceaccount:ate-system:substrate-operator
 # The bundled Postgres of the test cluster, as small as upstream's kind overlay
 # (250m CPU request, 1Gi volume). The runner has 4 vCPU: with the upstream numbers
 # (2 CPU request) the control plane, the database and two 1-CPU workers do not fit.

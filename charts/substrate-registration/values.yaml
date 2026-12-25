@@ -5,8 +5,16 @@
 snapshotStorageLocation: objectstore://substrate-snapshots
 actors: []
 
-# Roles to grant in an atespace. The Job is a bootstrap owner, so it can write the access policy. Each entry adds its
-# members to the binding of the role, and removes nobody. A member is a principal with the prefix `user:`.
+# true makes this release the operator: the one release whose account is a bootstrap owner. It goes in ate-system and has
+# no actors. It creates each atespace of accessBindings and sets its owners to exactly the members with the role owner.
+# It deletes each empty atespace that accessBindings does not list. It fails when an account can reach an atespace from
+# outside the namespace of its instance and accessBindings does not name that account, and when the global access policy
+# gives anyone a role.
+operator: false
+
+# Roles to grant in an atespace: viewer, editor or owner. Each entry adds its members to the binding of the role, and
+# removes nobody, except the owners of the operator. A member is a principal with the prefix `user:`. The Job must be an
+# owner of the atespace.
 accessBindings: []
 #  - atespace: reviews
 #    role: editor
@@ -40,15 +48,16 @@ job:
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     argocd.argoproj.io/sync-wave: "1"
 
-# Removes the actors, the templates and the empty atespaces of this release when Argo CD deletes the Application.
+# Removes the actors and the templates of this release when Argo CD deletes the Application. The atespace stays, and the
+# operator deletes it when it is empty and no longer in the list.
 # It runs a PreDelete hook Job with the account of the registration Job. Off by default.
-# Access needed: deleting an atespace needs the owner role. Ask for it here, and the chart makes the Job an owner of each
-# atespace of its actors, in the access policy, so the hook does not depend on bootstrapOwners. The account must be a
-# bootstrap owner when it first registers the actor, as it must for any access policy write.
-# accessBindings still rejects the owner role: a user cannot hand it out.
-# The hook does not run for a delete that skips the finalizer, or outside Argo CD. Then delete by hand with `kubectl ate`.
+# exclusiveAtespaces: true says that no other release uses these atespaces. The hook then deletes every actor, template
+# and tag in them, also those that a client created at run time.
+# Turn it on only with Argo CD. Helm does not know the hook: helm install would run the Job at once and delete the actors.
+# The hook does not run for a delete that skips the finalizer. Then delete by hand with `kubectl ate`.
 unregister:
   enabled: false
+  exclusiveAtespaces: false
 
 resources:
   requests:

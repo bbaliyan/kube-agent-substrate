@@ -19,6 +19,11 @@ config:
   namespace: ate-system
   clusterSize: size0
   rolloutTimeout: 5m0s
+  ateapi:
+    authz:
+      # The one account that owns the whole control plane: the operator release of the chart substrate-registration.
+      # Without this key, upstream makes ate-client the owner, and each user of kubectl ate can act as that account.
+      bootstrapOwners: system:serviceaccount:ate-system:substrate-operator
   atenet:
     dataplane: envoy
     # To trust a private CA on the egress gateway, name a ConfigMap in ate-system, as NAME or NAME/KEY

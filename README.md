@@ -384,12 +384,33 @@ The chart renders one ConfigMap for each actor, with the ActorTemplate and the e
 | `egress` | no | Rules with `protocol` (`http`, `https` or `tlsPassthrough`), `hostnames`, `ports` and an optional credential: `credential` for one header, or `credentials` for a list of up to 16 (see below) |
 | `egressTrustBundle` | no | Mounts the egress gateway CA (see below) |
 | `durableDirs` | no | Directories that stay when the actor moves to a new template: volume name to mount path (see below) |
+| `actorNameFile` | no | If `true`, the actor finds its own name in the file `/run/ate/actor/name`, with no newline at the end. The actors of one template differ only by their name. Default `false`. |
 | `warm` | no | If `true`, the registration Job resumes the actor when it is suspended. Default `false`. See below. |
 | `templateOnly` | no | If `true`, the entry defines a template and no actor. Default `false`. See below. |
+| `goldenSnapshot` | no | If `false`, the server builds no golden snapshot, and each new actor starts from the image. Only with `templateOnly: true`. Default `true`. See below. |
+| `client` | no | A ConfigMap for the client that creates the actors. Only with `templateOnly: true`. See below. |
 
 `snapshotStorageLocation` is the snapshot location of every template. The default is `objectstore://substrate-snapshots`. The examples and the integration test use `s3://<bucket>/<prefix>`, and only that form is verified. `actors` defaults to an empty list.
 
-An entry with `templateOnly: true` is for a client that creates its own actors from the template, for example one actor for each user session. The registration Job registers the template and waits for its golden snapshot. It creates no actor and no egress policy, so the entry must have no `egress` rules and cannot be `warm`. The template name is the same as for an actor with the same fields. The client reads the name from the `template-name` key of the ConfigMap `<name>-actor`. The key changes before the golden snapshot exists. So before the client creates an actor, it must verify that the template status has `goldenSnapshotStatus.goldenTag`.
+An entry with `templateOnly: true` is for a client that creates its own actors from the template, for example one actor for each user session. The registration Job registers the template and waits for its golden snapshot. It creates no actor and no egress policy, and the entry cannot be `warm`. The template name is the same as for an actor with the same fields. The client reads the name from the `template-name` key of the ConfigMap `<name>-actor`. The key changes before the golden snapshot exists. So before the client creates an actor, it must verify that the template status has `goldenSnapshotStatus.goldenTag`. With `goldenSnapshot: false` this tag never comes. The client verifies only that the template exists, and it tries again while the server answers NotFound.
+
+To delete the actors of the client with the release, set `unregister.enabled` and `unregister.exclusiveAtespaces` in the registration chart.
+
+The client must also create the egress policy of each actor. With `client`, the chart hands it over in a ConfigMap with the name `client.configMap`. It has the keys `template` (the name of the template), `image` and `egress-policy.yaml`, and each key of `client.data`. A template-only entry can have `egress` rules only with `client`, because nobody would get the rules without it:
+
+```yaml
+- name: task
+  atespace: tasks
+  templateOnly: true
+  goldenSnapshot: false
+  actorNameFile: true
+  # image, resources and egress as for an actor
+  client:
+    configMap: task-client
+    data: {model: example-model}
+```
+
+A golden snapshot is the memory of one process that every new actor of the template continues. Set `goldenSnapshot: false` when the actors must not share it, for example when the process does work at its start that depends on the name of the actor. Then the Job does not wait, and it does not prove that the image starts.
 
 An egress rule replaces a header only when the actor sends that header. Set `credential` for one header, or `credentials` for several. A rule must not set both. Each entry has `header`, `prefix` (optional) and one source of the value: `credentialUri` for a stored secret, or `actorJwt` for a token that identifies the actor (see below). A header name must not repeat in a list, and the chart compares names without regard to case. Use a list when one host needs a different credential form for each client, for example `Authorization: Basic` for one tool and a custom token header for another:
 
@@ -579,12 +600,12 @@ The Job deletes an older template only when no actor of the same atespace uses i
 For a template-only entry, the Job does these steps instead of steps 3 to 7:
 
 1. It creates the template if it is missing.
-2. It waits until the server has built the golden snapshot of the template. If the build failed, the Job fails and shows the error, and the next run creates the template again.
+2. If `goldenSnapshot` is not `false`, it waits until the server has built the golden snapshot of the template. If the build failed, the Job fails and shows the error, and the next run creates the template again.
 3. It deletes the older templates of the entry that no actor uses. An actor that another client created keeps its template, and the log names each template that stays.
 
 A webhook sender gives up after about 10 seconds, and the first start of an actor can take longer. A warm actor has started before the first request, so the router answers inside its park window. The actor stays running until something suspends it. If another chart suspends idle actors (the chart `substrate-idle-suspend` in kube-ai-agents does), the Job resumes a warm actor on each sync, so the actor is running after a deploy and is suspended again after its idle time.
 
-A template is immutable, so its name carries a hash of the actor fields that make the template and the snapshot location. `warm`, `templateOnly` and `egress` are not part of it. A change to the image, command, environment, resources, worker selector, probe or durable directories gives a new template. A change to the egress rules does not: the policy changes in place. `make test-contract` fails if the two charts compute different names.
+A template is immutable, so its name carries a hash of the actor fields that make the template and the snapshot location. `warm`, `templateOnly`, `client` and `egress` are not part of it. A change to the image, command, environment, resources, worker selector, probe, durable directories, `actorNameFile` or `goldenSnapshot` gives a new template. A change to the egress rules does not: the policy changes in place. `make test-contract` fails if the two charts compute different names.
 
 If an actor was busy, suspend it and sync again. If an actor was held, read the reason in the log. The default values set Argo CD hook annotations, so Argo CD runs the Job on every sync. The Kubernetes TTL controller deletes a finished Job after `ttlSecondsAfterFinished` (default 86400 seconds).
 

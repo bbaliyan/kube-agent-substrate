@@ -241,12 +241,12 @@ test-template-fields:
 	test "$$(listed charts/substrate-actor/templates/_helpers.tpl)" = "$$(listed charts/substrate-registration/templates/_helpers.tpl)" || { echo 'the two charts hash different fields'; exit 1; }; \
 	fields=$$(jq -r '.definitions.actor.properties|keys[]' charts/substrate-actor/values.schema.json); test -n "$$fields"; \
 	for field in $$fields; do \
-	  case "$$field" in egress|warm|templateOnly) continue ;; esac; \
+	  case "$$field" in egress|warm|templateOnly|client) continue ;; esac; \
 	  listed charts/substrate-actor/templates/_helpers.tpl | grep -qx "$$field" || { echo "actor field $$field is neither in the template name hash nor in the list of fields that are not part of the template (Makefile)"; exit 1; }; \
 	done
 
 test-contract:
-	for profile in aws onprem; do \
+	for profile in aws onprem client; do \
 	  actor=$$(helm template x charts/substrate-actor -f charts/substrate-actor/ci/$$profile-values.yaml | sed -n 's/^  template-name: //p;s/^  egress-hash: //p' | paste -sd' ' -); \
 	  plan=$$(helm template x charts/substrate-registration -f charts/substrate-registration/ci/$$profile-values.yaml | awk '/^  plan: \|/{f=1;next} f&&/^    /{print $$3, $$4;next} {f=0}' | paste -sd' ' -); \
 	  test -n "$$actor" && test "$$actor" = "$$plan" || { echo "contract drift in $$profile: actor=[$$actor] plan=[$$plan]"; exit 1; }; \

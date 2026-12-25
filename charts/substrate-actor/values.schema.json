@@ -107,10 +107,31 @@
           "type": "boolean",
           "description": "Mounts the trust bundle of the egress gateway and the public roots at /run/ate/egress-trust-bundle/trust-bundle.pem. An https egress rule needs it. The application must trust that file, for example through SSL_CERT_FILE."
         },
+        "actorNameFile": {
+          "type": "boolean",
+          "description": "Mounts the name of the actor at /run/ate/actor/name, with no newline at the end. The actors of one template have different names, and this is how a process learns its own."
+        },
+        "goldenSnapshot": {
+          "type": "boolean",
+          "description": "With false, the server builds no golden snapshot, and each actor of the template starts from its image. Only a template-only entry can turn it off: the registration Job proves the template of an actor with the golden snapshot before it moves the actor."
+        },
+        "client": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["configMap"],
+          "description": "For a template-only entry: a ConfigMap for the client that creates the actors. It holds template (the name of the template), image, egress-policy.yaml (the policy to create for each actor) and the keys of data.",
+          "properties": {
+            "configMap": { "$ref": "#/definitions/dnsLabel" },
+            "data": {
+              "allOf": [{ "$ref": "#/definitions/stringMap" }],
+              "propertyNames": { "pattern": "^[-._a-zA-Z0-9]+$", "not": { "enum": ["template", "image", "egress-policy.yaml"] } }
+            }
+          }
+        },
         "durableDirs": {
           "type": "object",
           "description": "Volume name to mount path. The contents of these directories stay when the actor moves to a new template. The rest of the root filesystem does not. The server refuses a move that changes the volumes or the mounts of an actor.",
-          "propertyNames": { "allOf": [{ "$ref": "#/definitions/dnsLabel" }, { "not": { "const": "egress-trust-bundle" } }] },
+          "propertyNames": { "allOf": [{ "$ref": "#/definitions/dnsLabel" }, { "not": { "enum": ["egress-trust-bundle", "actor-name"] } }] },
           "additionalProperties": {
             "type": "string",
             "description": "An absolute path without a trailing slash, and without . or .. in it.",
@@ -122,11 +143,16 @@
         "egress": { "type": "array", "items": { "$ref": "#/definitions/egressRule" } },
         "templateOnly": {
           "type": "boolean",
-          "description": "Registers the ActorTemplate and waits for its golden snapshot, but creates no actor and no egress policy. Another client creates actors from the template. It cannot be warm, and it has no egress rules."
+          "description": "Registers the ActorTemplate and waits for its golden snapshot, but creates no actor and no egress policy. Another client creates both. It cannot be warm. Its egress rules need client, which hands the policy to that client."
         }
       },
       "if": { "required": ["templateOnly"], "properties": { "templateOnly": { "const": true } } },
-      "then": { "properties": { "warm": { "const": false }, "egress": { "maxItems": 0 } } }
+      "then": {
+        "properties": { "warm": { "const": false } },
+        "if": { "not": { "required": ["client"] } },
+        "then": { "properties": { "egress": { "maxItems": 0 } } }
+      },
+      "else": { "properties": { "goldenSnapshot": { "const": true }, "client": false } }
     }
   },
   "properties": {

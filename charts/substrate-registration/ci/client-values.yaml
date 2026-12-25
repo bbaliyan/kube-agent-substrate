@@ -1,0 +1,25 @@
+# A template-only entry. Another client creates its actors. Use the same snapshotStorageLocation and actors as the substrate-actor release.
+image:
+  digest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+snapshotStorageLocation: objectstore://snapshots
+actors:
+  - name: task
+    atespace: tasks
+    templateOnly: true
+    goldenSnapshot: false
+    actorNameFile: true
+    image: registry.example.com/agents/task@sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    resources:
+      cpuMillicores: 2000
+      memoryBytes: 4294967296
+    egress:
+      - protocol: http
+        hostnames: [access-proxy.tasks.svc.cluster.local]
+        credential:
+          header: Authorization
+          prefix: "Bearer "
+          actorJwt: {audiences: ["http://access-proxy.tasks.svc.cluster.local"], expirationSeconds: 300}
+    client:
+      configMap: task-client
+      data:
+        model: example-model

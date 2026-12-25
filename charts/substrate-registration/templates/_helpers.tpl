@@ -22,9 +22,11 @@ app.kubernetes.io/part-of: substrate-registration
 
 {{- /* The contract with the substrate-actor chart: the template name that chart renders for the same values. The Job refuses to run on a ConfigMap that holds another name, so it never registers stale data. Keep this equal to "substrate-actor.templateName"; make test-contract fails if it drifts. */ -}}
 {{- define "substrate-registration.templateName" -}}
-{{- $actor := pick .actor "name" "atespace" "image" "command" "args" "env" "workerSelector" "resources" "wakeupProbe" "egressTrustBundle" "durableDirs" -}}
+{{- $actor := pick .actor "name" "atespace" "image" "command" "args" "env" "workerSelector" "resources" "wakeupProbe" "egressTrustBundle" "durableDirs" "actorNameFile" "goldenSnapshot" -}}
 {{- if not .actor.egressTrustBundle }}{{- $actor = omit $actor "egressTrustBundle" -}}{{- end -}}
 {{- if not .actor.durableDirs }}{{- $actor = omit $actor "durableDirs" -}}{{- end -}}
+{{- if not .actor.actorNameFile }}{{- $actor = omit $actor "actorNameFile" -}}{{- end -}}
+{{- if ne (toString .actor.goldenSnapshot) "false" }}{{- $actor = omit $actor "goldenSnapshot" -}}{{- end -}}
 {{- $inputs := dict "actor" $actor "snapshotStorageLocation" .root.Values.snapshotStorageLocation -}}
 {{- printf "%s-%s" (.actor.name | trunc 52 | trimSuffix "-") (toJson $inputs | sha256sum | trunc 10) -}}
 {{- end -}}
@@ -34,10 +36,10 @@ app.kubernetes.io/part-of: substrate-registration
 {{- toJson (default (list) .actor.egress) | sha256sum | trunc 10 -}}
 {{- end -}}
 
-{{- /* One line for each actor: name, atespace, the template name, the egress hash to register, and the mode: warm, cold, or template for an entry that registers its template and no actor. */ -}}
+{{- /* One line for each actor: name, atespace, the template name, the egress hash to register, and the mode: warm, cold, or for an entry that registers its template and no actor: template, or template-no-golden if the server builds no golden snapshot. */ -}}
 {{- define "substrate-registration.plan" -}}
 {{- range $actor := .Values.actors -}}
-{{ $actor.name }} {{ $actor.atespace }} {{ include "substrate-registration.templateName" (dict "root" $ "actor" $actor) }} {{ include "substrate-registration.egressHash" (dict "actor" $actor) }} {{ if $actor.templateOnly }}template{{ else }}{{ ternary "warm" "cold" (default false $actor.warm) }}{{ end }}
+{{ $actor.name }} {{ $actor.atespace }} {{ include "substrate-registration.templateName" (dict "root" $ "actor" $actor) }} {{ include "substrate-registration.egressHash" (dict "actor" $actor) }} {{ if $actor.templateOnly }}template{{ if eq (toString $actor.goldenSnapshot) "false" }}-no-golden{{ end }}{{ else }}{{ ternary "warm" "cold" (default false $actor.warm) }}{{ end }}
 {{ end -}}
 {{- end -}}
 

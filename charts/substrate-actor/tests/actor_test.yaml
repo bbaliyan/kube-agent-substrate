@@ -917,7 +917,7 @@ tests:
       - notExists:
           path: data["egress-policy.json"]
 
-  - it: rejects egress rules on a template-only entry, which has no actor to hold the policy
+  - it: rejects egress rules on a template-only entry without a client, because nobody would get the policy
     set:
       actors:
         - name: probe
@@ -944,3 +944,176 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "warm"
+
+  - it: gives the client of a template-only entry the template, the image, the policy and its own keys
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: task
+          atespace: tasks
+          templateOnly: true
+          goldenSnapshot: false
+          actorNameFile: true
+          image: registry.example.com/agents/task@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+          egress:
+            - protocol: http
+              hostnames: [access-proxy.tasks.svc.cluster.local]
+          client:
+            configMap: task-client
+            data: {model: example-model}
+    documentSelector:
+      path: metadata.name
+      value: task-client
+    asserts:
+      - matchRegex:
+          path: data.template
+          pattern: "^task-[0-9a-f]{10}$"
+      - equal:
+          path: data.image
+          value: registry.example.com/agents/task@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+      - equal:
+          path: data.model
+          value: example-model
+      - equal:
+          path: data["egress-policy.yaml"]
+          value: |
+            metadata:
+              atespace: tasks
+              name: default
+            rules:
+            - http:
+                hostnames: ["access-proxy.tasks.svc.cluster.local"]
+                ports:
+                  numbers: [80]
+
+  - it: mounts the name of the actor and turns the golden snapshot off
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: task
+          atespace: tasks
+          templateOnly: true
+          goldenSnapshot: false
+          actorNameFile: true
+          image: registry.example.com/agents/task@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+    asserts:
+      - matchRegex:
+          path: data["template.yaml"]
+          pattern: "(?m)^  goldenSnapshotConfig:\n    mode: GOLDEN_SNAPSHOT_MODE_DISABLED$"
+      - matchRegex:
+          path: data["template.yaml"]
+          pattern: "(?m)^  volumeMounts:\n  - name: actor-name\n    mountPath: /run/ate/actor$"
+      - matchRegex:
+          path: data["template.yaml"]
+          pattern: "(?m)^volumes:\n- name: actor-name\n  systemInfo:\n    dataSources:\n    - actorMetadata:\n        items:\n        - field: ACTOR_METADATA_FIELD_NAME\n          path: name$"
+
+  - it: keeps the template and its name when the name file and the golden snapshot have their default
+    template: templates/actor.yaml
+    set:
+      snapshotStorageLocation: objectstore://example-snapshots
+      actors:
+        - name: pr-review
+          atespace: reviews
+          actorNameFile: false
+          goldenSnapshot: true
+          image: registry.example.com/agents/pr-review@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+          env:
+            LOG_LEVEL: info
+          resources:
+            cpuMillicores: 2000
+            memoryBytes: 4294967296
+    asserts:
+      - equal:
+          path: data["template-name"]
+          value: pr-review-a175edb34e
+      - notMatchRegex:
+          path: data["template.yaml"]
+          pattern: "golden|volume"
+
+  - it: rejects an actor without a golden snapshot, because the registration Job proves a template with it
+    set:
+      actors:
+        - name: probe
+          atespace: probes
+          goldenSnapshot: false
+          image: registry.example.com/agents/probe@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+    asserts:
+      - failedTemplate:
+          errorPattern: "goldenSnapshot"
+
+  - it: rejects a client of an actor that the registration Job creates
+    set:
+      actors:
+        - name: probe
+          atespace: probes
+          client: {configMap: probe-client}
+          image: registry.example.com/agents/probe@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+    asserts:
+      - failedTemplate:
+          errorPattern: "client"
+
+  - it: rejects a client ConfigMap with the name of the ConfigMap of an entry, a later one too
+    set:
+      actors:
+        - name: one
+          atespace: probes
+          templateOnly: true
+          client: {configMap: two-actor}
+          image: registry.example.com/agents/probe@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+        - name: two
+          atespace: probes
+          templateOnly: true
+          client: {configMap: two-client}
+          image: registry.example.com/agents/probe@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+    asserts:
+      - failedTemplate:
+          errorPattern: "client.configMap of the entry one: another ConfigMap of this release has the name two-actor"
+
+  - it: rejects two entries with one client ConfigMap
+    set:
+      actors:
+        - name: one
+          atespace: probes
+          templateOnly: true
+          client: {configMap: shared}
+          image: registry.example.com/agents/probe@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+        - name: two
+          atespace: probes
+          templateOnly: true
+          client: {configMap: shared}
+          image: registry.example.com/agents/probe@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+    asserts:
+      - failedTemplate:
+          errorPattern: "client.configMap of the entry two: another ConfigMap of this release has the name shared"
+
+  - it: keeps a client name and a key as text when YAML would read a number or a boolean
+    template: templates/actor.yaml
+    set:
+      actors:
+        - name: probe
+          atespace: probes
+          templateOnly: true
+          client: {configMap: "123", data: {"on": "yes", "1": "2"}}
+          image: registry.example.com/agents/probe@sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+          resources: {cpuMillicores: 1000, memoryBytes: 1073741824}
+    documentIndex: 1
+    asserts:
+      - equal:
+          path: metadata.name
+          value: "123"
+      - equal:
+          path: data["on"]
+          value: "yes"
+      - equal:
+          path: data["1"]
+          value: "2"

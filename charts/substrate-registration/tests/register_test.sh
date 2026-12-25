@@ -645,6 +645,16 @@ expect_calls "" "a failed template that an actor uses stays"
 rm "$work/state/golden-failed"
 rm -rf "$work/state"/{actors,templates,policies}/*
 
+# With no golden snapshot the server never reports one, so the Job must not wait.
+template_only "$t1"
+sed -i.bak 's/ template$/ template-no-golden/' "$work/plan"
+touch "$work/state/golden-pending"
+pass "template only, no golden snapshot"
+expect_calls "create actor-template web-$t1
+" "a template-only entry without a golden snapshot does not wait"
+rm "$work/state/golden-pending"
+rm -rf "$work/state"/{actors,templates,policies}/*
+
 # Access bindings: the Job grants a role to a member and changes nothing when the member has it.
 : >"$work/plan"
 member=user:system:serviceaccount:pr-agent:substrate-idle-suspend
@@ -962,6 +972,20 @@ touch "$work/state/atespaces/apps" "$work/state/templates/web-$t1"
 run_unregister || { cat "$work/out"; echo "FAIL: unregister of a template-only entry failed" >&2; exit 1; }
 expect_calls "delete actor-template web-$t1
 " "unregister of a template-only entry deletes its template, and no actor"
+printf 'web apps web-%s egress-two template-no-golden
+' "$t1" >"$work/plan"
+rm -rf "$work/state"/{actors,templates}/*
+touch "$work/state/atespaces/apps" "$work/state/templates/web-$t1"
+run_unregister || { cat "$work/out"; echo "FAIL: unregister of a template-only entry without a golden snapshot failed" >&2; exit 1; }
+expect_calls "delete actor-template web-$t1
+" "unregister of a template-only entry without a golden snapshot does the same"
+# The client of such an entry made this actor. The hook finds it only in the list of the atespace.
+touch "$work/state/templates/web-$t1"
+echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/made-by-a-client"
+EXCLUSIVE_ATESPACES=true run_unregister || { cat "$work/out"; echo "FAIL: unregister of a template-only entry with the actor of a client failed" >&2; exit 1; }
+expect_calls "delete actor made-by-a-client
+delete actor-template web-$t1
+" "unregister of a template-only entry in an exclusive atespace deletes the actor of a client too"
 
 # Two agents share an atespace. Each has its own plan, as each release has its own ConfigMap.
 # Syncs repeat, and the unregister of one agent leaves the other agent as it was.

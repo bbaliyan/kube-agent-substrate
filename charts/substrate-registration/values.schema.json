@@ -17,7 +17,9 @@
           "name": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },
           "atespace": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", "maxLength": 63 },
           "warm": { "type": "boolean" },
-          "templateOnly": { "type": "boolean" }
+          "templateOnly": { "type": "boolean" },
+          "actorNameFile": { "type": "boolean" },
+          "goldenSnapshot": { "type": "boolean" }
         }
       }
     },

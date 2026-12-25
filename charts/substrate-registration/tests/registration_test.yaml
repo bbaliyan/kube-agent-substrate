@@ -2,7 +2,8 @@ suite: substrate-registration
 templates:
   - templates/job.yaml
   - templates/configmap.yaml
-  - templates/rbac.yaml
+  - templates/serviceaccount.yaml
+  - templates/networkpolicy.yaml
   - templates/unregister-job.yaml
 values:
   - ../ci/onprem-values.yaml
@@ -139,41 +140,26 @@ tests:
           path: spec.template.spec.volumes[3].projected.sources[0].configMap.name
           value: pr-review-actor
 
-  - it: grants the account its own namespaced role for the API server and nothing broader
-    template: templates/rbac.yaml
-    documentSelector:
-      path: kind
-      value: Role
+  - it: gives the account no right in Kubernetes
+    templates: [templates/serviceaccount.yaml]
     asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: ServiceAccount
       - equal:
-          path: metadata.namespace
-          value: ate-system
-      - contains:
-          path: rules
-          content:
-            apiGroups: [""]
-            resources: [pods/portforward]
-            verbs: [get, create]
-      - contains:
-          path: rules
-          content:
-            apiGroups: [""]
-            resources: [services]
-            resourceNames: [api]
-            verbs: [get]
-
-  - it: binds the role to the service account of the Job
-    template: templates/rbac.yaml
-    documentSelector:
-      path: kind
-      value: RoleBinding
-    asserts:
-      - equal:
-          path: subjects[0].name
+          path: metadata.name
           value: RELEASE-NAME-substrate-registration
-      - equal:
-          path: metadata.namespace
-          value: ate-system
+
+  - it: renders no Role, no binding and no network policy for a release that is not the operator
+    asserts:
+      - not: true
+        containsDocument: {kind: Role, apiVersion: rbac.authorization.k8s.io/v1, any: true}
+      - not: true
+        containsDocument: {kind: RoleBinding, apiVersion: rbac.authorization.k8s.io/v1, any: true}
+      - hasDocuments:
+          count: 0
+        template: templates/networkpolicy.yaml
 
   - it: rejects an image without a digest
     template: templates/job.yaml
@@ -181,21 +167,6 @@ tests:
       image.digest: latest
     asserts:
       - failedTemplate: {}
-
-  - it: has no cluster role and no rule beyond the tunnel to the API server
-    template: templates/rbac.yaml
-    asserts:
-      - hasDocuments:
-          count: 3
-      - notContains:
-          path: rules
-          content:
-            apiGroups: [apps]
-            resources: [deployments]
-            verbs: [get, list, watch]
-        documentSelector:
-          path: kind
-          value: Role
 
   - it: rejects substrate.version, which the digest-only image reference replaced
     template: templates/job.yaml
@@ -258,6 +229,64 @@ tests:
           path: spec.template.spec.volumes
           count: 3
         template: templates/job.yaml
+      - notContains:
+          path: spec.template.spec.volumes
+          content: {name: actors}
+          any: true
+        template: templates/job.yaml
+      - lengthEqual:
+          path: spec.template.spec.containers[0].volumeMounts
+          count: 3
+        template: templates/job.yaml
+      - notContains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: actors}
+          any: true
+        template: templates/job.yaml
+
+  - it: admits the Job of the operator to the API server, and nothing else
+    template: templates/networkpolicy.yaml
+    release: {name: operator, namespace: ate-system}
+    set: {operator: true, actors: []}
+    asserts:
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels: {app: ate-api-server}
+            policyTypes: [Ingress]
+            ingress:
+              - from:
+                  - podSelector:
+                      matchLabels:
+                        app.kubernetes.io/instance: operator
+                        app.kubernetes.io/part-of: substrate-registration
+                ports:
+                  - {protocol: TCP, port: 443}
+
+  - it: tells the Job that it is the operator
+    template: templates/job.yaml
+    release: {namespace: ate-system}
+    set: {operator: true, actors: []}
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: OPERATOR, value: "true"}
+
+  - it: refuses an operator outside the namespace of the control plane
+    set: {operator: true, actors: []}
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be a release in the namespace ate-system"
+        template: templates/networkpolicy.yaml
+
+  - it: refuses an operator with actors
+    template: templates/job.yaml
+    release: {namespace: ate-system}
+    set: {operator: true}
+    asserts:
+      - failedTemplate:
+          errorPattern: "actors"
 
   - it: rejects a role that an atespace does not have
     template: templates/configmap.yaml

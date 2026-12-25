@@ -3,6 +3,8 @@
   "type": "object",
   "additionalProperties": false,
   "required": ["substrate", "image", "actors"],
+  "if": { "required": ["operator"], "properties": { "operator": { "const": true } } },
+  "then": { "properties": { "actors": { "maxItems": 0 } } },
   "properties": {
     "snapshotStorageLocation": { "type": "string", "minLength": 1 },
     "actors": {
@@ -18,6 +20,10 @@
           "templateOnly": { "type": "boolean" }
         }
       }
+    },
+    "operator": {
+      "type": "boolean",
+      "description": "The one release whose account is a bootstrap owner. It sets the owners of each atespace exactly."
     },
     "accessBindings": {
       "type": "array",

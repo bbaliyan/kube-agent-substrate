@@ -5,10 +5,14 @@
 snapshotStorageLocation: objectstore://substrate-snapshots
 actors: []
 
+# true makes this release the operator: the one release whose account is a bootstrap owner. It goes in ate-system and has
+# no actors. It creates each atespace of accessBindings and sets its owners to exactly the members with the role owner.
+# It fails when the global access policy gives anyone a role.
+operator: false
+
 # Roles to grant in an atespace: viewer, editor or owner. Each entry adds its members to the binding of the role, and
-# removes nobody. A member is a principal with the prefix `user:`. The Job must be an owner of the atespace. A release
-# whose account is a bootstrap owner also creates each atespace that is missing. Use one such release, with no actors, as
-# the operator: it makes the account of each agent the owner of the atespace of that agent, and of nothing else.
+# removes nobody, except the owners of the operator. A member is a principal with the prefix `user:`. The Job must be an
+# owner of the atespace.
 accessBindings: []
 #  - atespace: reviews
 #    role: editor

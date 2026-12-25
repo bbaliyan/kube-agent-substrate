@@ -126,6 +126,7 @@
     },
     "config": {
       "type": "object",
+      "required": ["ateapi"],
       "additionalProperties": false,
       "description": "Body of the SubstrateInstall document. The chart owns images and sandboxClasses.",
       "properties": {
@@ -163,14 +164,16 @@
         "ingressAllowedSPIFFEIDs": { "type": "string" },
         "ateapi": {
           "type": "object",
+          "required": ["authz"],
           "properties": {
             "authz": {
               "type": "object",
+              "required": ["bootstrapOwners"],
               "properties": {
                 "bootstrapOwners": {
                   "type": "string",
-                  "pattern": "\\S",
-                  "description": "Comma-separated principals that own the whole control plane. ate-api-server does not start with an empty list. Name the operator only. Unset, upstream uses ate-client, which is for development."
+                  "pattern": "^[^\\s,]+(,[^\\s,]+)*$",
+                  "description": "Comma-separated principals that own the whole control plane, with no space. Name the operator only. The chart requires it, because without it upstream makes ate-client the owner, and each user of kubectl ate can act as that account."
                 }
               }
             }

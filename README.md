@@ -74,15 +74,16 @@ The install chart creates the control plane namespace `ate-system` with the `pri
 6. Set `image.digest` in the install values (see [Images](#images)).
 7. Run `helm upgrade --install substrate-install charts/substrate-install -n substrate-system --create-namespace -f install-values.yaml --wait --wait-for-jobs --timeout 20m`.
 8. Label the worker nodes so that they match `pool.nodeSelector`. For the example, run `kubectl label node <node> worker-cpu-model=fixed`.
-9. Create the worker pool namespace with the label `pod-security.kubernetes.io/enforce=privileged`.
-10. Run `helm upgrade --install substrate-workers charts/substrate-workers -n <pool namespace> -f workers-values.yaml --set workers.replicas=0`.
-11. Wait a few seconds, so that the SELinux admission policy is active.
-12. Run `helm upgrade --install substrate-workers charts/substrate-workers -n <pool namespace> -f workers-values.yaml`.
-13. Run `helm upgrade --install operator-substrate-registration charts/substrate-registration -n ate-system -f operator-values.yaml --set image.digest=<digest> --wait --wait-for-jobs --timeout 15m`.
-14. Run `helm upgrade --install substrate-actor charts/substrate-actor -n substrate-system -f actors-values.yaml`.
-15. Run `helm upgrade --install substrate-registration charts/substrate-registration -n substrate-system -f actors-values.yaml --set image.digest=<digest> --wait --wait-for-jobs --timeout 15m`.
+9. Label the namespace of the registration release: `kubectl label namespace substrate-system ate.dev/api-access=true`.
+10. Create the worker pool namespace with the label `pod-security.kubernetes.io/enforce=privileged`.
+11. Run `helm upgrade --install substrate-workers charts/substrate-workers -n <pool namespace> -f workers-values.yaml --set workers.replicas=0`.
+12. Wait a few seconds, so that the SELinux admission policy is active.
+13. Run `helm upgrade --install substrate-workers charts/substrate-workers -n <pool namespace> -f workers-values.yaml`.
+14. Run `helm upgrade --install operator-substrate-registration charts/substrate-registration -n ate-system -f operator-values.yaml --set image.digest=<digest> --wait --wait-for-jobs --timeout 15m`.
+15. Run `helm upgrade --install substrate-actor charts/substrate-actor -n substrate-system -f actors-values.yaml`.
+16. Run `helm upgrade --install substrate-registration charts/substrate-registration -n substrate-system -f actors-values.yaml --set image.digest=<digest> --wait --wait-for-jobs --timeout 15m`.
 
-If SELinux is off in the workers values, you can skip steps 10 and 11. With the `aws` profile or an ExternalSecret, skip steps 3 to 5 and keep `createNamespace: true`. The chart then creates `ate-system`.
+If SELinux is off in the workers values, you can skip steps 11 and 12. With the `aws` profile or an ExternalSecret, skip steps 3 to 5 and keep `createNamespace: true`. The chart then creates `ate-system`.
 
 The `substrate-actor` and `substrate-registration` releases must be in the same namespace, because the Job reads the ConfigMaps of the actors. You can also sync each chart with Argo CD. The charts carry sync waves and hooks for it.
 
@@ -440,7 +441,7 @@ durableDirs:
 
 An ActorTemplate, an Actor and an EgressPolicy are not Kubernetes resources. They live in the control plane database, and only `kubectl ate` writes them. The `substrate-registration` chart runs one Job that registers the actors of the `substrate-actor` chart.
 
-The account of a registration release must not own the control plane. Only one account does: the operator. It is a second release of the same chart, with no actors, in `ate-system`. Its Job creates each atespace and makes the account of one agent the owner of it. That role covers the actors, the templates, the egress policies and the access policy of this atespace, and nothing else.
+The account of a registration release must not own the control plane. Only one account does: the operator. It is a second release of the same chart, with no actors, in `ate-system`. Its values set `operator: true`. Its Job creates each atespace and makes the account of one agent the only owner of it. That role covers the actors, the templates, the egress policies and the access policy of this atespace, and nothing else.
 
 | Account | Role | Can do |
 |---|---|---|
@@ -453,23 +454,40 @@ To set it up:
 1. Set `config.ateapi.authz.bootstrapOwners` of `substrate-install` to `system:serviceaccount:ate-system:substrate-operator`. A set list replaces the default of upstream, which is `ate-client`. Do not keep `ate-client`: each user of `kubectl ate` can act as it.
 2. Set `config.preview` to `PerTemplateSnapshotLocation`. Each template names its snapshot location, and the server accepts that only with this preview gate.
 3. Copy `examples/onprem/operator-values.yaml`. Add one entry to `accessBindings` for each atespace, with the role `owner` and the account of its registration release.
-4. Install the release in `ate-system`, as step 13 of the [quick start](#quick-start) does.
+4. Label the namespace of each registration release with `ate.dev/api-access=true` (see [Access of the Job](#access-of-the-job)).
+5. Install the release in `ate-system`, as step 14 of the [quick start](#quick-start) does.
 
-To add an agent, add its entry to the operator values and install the release of the agent. The order does not matter, because the Job of the agent waits for its role. To remove an agent, remove its entry and delete its release. The operator takes no role away, so the `unregister` hook of the agent can still delete the atespace. Neither step changes `bootstrapOwners`, so the control plane does not restart. Upstream advises a new atespace name for each new agent.
+To add an agent, add its entry to the operator values and install the release of the agent. The order does not matter, because the Job of the agent waits for its role. To remove an agent, remove its entry and delete its release. Neither step changes `bootstrapOwners`, so the control plane does not restart.
+
+The operator sets the owners exactly:
+
+- An owner that the list does not name loses the role, and every other role that it has in that atespace.
+- If the list names a new account and no old owner stays, the other bindings go too, because the old owner wrote them. The registration of the new account writes its own bindings again. So an agent can move to another namespace.
+- The operator adds the other roles of its list, and does not remove editors and viewers. Its log names them.
+- An atespace that is not in the list stays as it is, with its actors, its policy and its owner. The log names it. The `unregister` hook of a removed agent needs that role, and the operator cannot know if the hook still has to run. If you remove an agent for good without the hook, delete the actors, the templates and the atespace with `kubectl ate delete`. Until then, a new account with the old name and namespace owns the atespace.
+- The global access policy must be empty. If it gives anyone a role, the Job fails and names the accounts.
+
+Use a new atespace name for each new agent. Upstream checks the rights of a call before it writes, and knows an atespace only by its name. So a call of the old agent that is still running can land on a new atespace with the same name ([known limitations](https://github.com/agent-substrate/substrate/blob/v1.1.0/docs/guides/authorization.md#known-limitations)). If you must use the name again:
+
+1. Verify that every pod of the old agent is gone.
+2. Verify as the operator that `kubectl ate get atespace <name>` answers NotFound.
+3. Wait 5 minutes, so that no call is still running.
+4. Add the agent again.
 
 To use `kubectl ate` as the operator, set `ATE_CLIENT_SERVICE_ACCOUNT=substrate-operator`. You need the right to create a token of that account.
 
 ### Move an existing install to the operator
 
-An older install lists the registration accounts in `bootstrapOwners`. Change the three releases in one commit:
+An older install lists the registration accounts in `bootstrapOwners`.
 
-1. Take this version of the charts.
-2. Set `bootstrapOwners` to the operator only.
-3. Add the operator release, with one entry for each atespace that exists.
+1. Label the namespace of each registration release with `ate.dev/api-access=true`.
+2. In one commit, take this version of the charts for every release, set `bootstrapOwners` to the operator only, and add the operator release with one entry for each atespace that exists.
+3. Sync, and verify that the Job of the operator succeeds. If it fails because of the global access policy, remove the accounts that it names, and sync again.
+4. Read its log. It names each editor and viewer. Remove an account that you do not know with `kubectl ate update access-policy -a <atespace>`.
 
-There is no manual step after the commit, and the order of the syncs does not matter. A bootstrap owner exists only in the configuration of `ate-api-server`, so the old accounts lose that right when the new pod replaces the old one. A registration Job that runs in between waits for its role. The actors, their state and the bindings of other clients stay. `make test-integration-roles` tests this move.
+Steps 3 and 4 matter because an old account owned everything. It could have given a role to anyone, and such a grant outlives the move.
 
-An account that was an owner could also have written a grant into an access policy. The charts never do that. To verify it, read the policies as the operator with `kubectl ate get access-policy --global` and `kubectl ate get access-policy -a <atespace>`.
+The order of the syncs does not matter. A bootstrap owner exists only in the configuration of `ate-api-server`, so the old accounts lose that right when the new pod replaces the old one. A registration Job that runs in between waits for its role. The actors, their state and the bindings of other clients stay. `make test-integration-roles` tests this move.
 
 The service account name is `<release>-substrate-registration`, cut to 40 characters. If the release name already contains `substrate-registration`, the name is the release name. `serviceAccount.name` replaces it.
 
@@ -480,8 +498,9 @@ Then install the chart with the same values file as the actor release, and set `
 | `snapshotStorageLocation`, `actors` | as in `substrate-actor` | Must be the same as in the actor release |
 | `substrate.namespace` | `ate-system` | The namespace of `ate-api-server` |
 | `image.digest` | all zeros | Digest of the registration image. The all-zero digest never pulls. |
-| `accessBindings` | `[]` | Roles to grant. Each entry has `atespace`, `role` (`viewer`, `editor` or `owner`) and `members`. The Job must be an owner of the atespace. It adds the members to the access policy of the atespace. It removes nobody, so a revoke is a manual `kubectl ate update access-policy`. A member has the prefix `user:`. |
-| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. After each actor delete, the hook lists the actors again and keeps each template that an actor still uses, such as an actor of another client, an actor with the name of the entry that is still listed, or an actor of another agent whose name shares the first 52 characters. A template-only entry has no actor, so an actor with its name is an actor of another client. Then the atespace is not empty, and it stays. If the list fails, the hook fails and deletes no template. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role. If the account has no role in the atespace, the hook succeeds and deletes nothing: the atespace is gone, or the account never registered anything. Turn it on only with Argo CD: Helm does not know the hook, so `helm install` would run the Job at once and delete the actors. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
+| `operator` | `false` | `true` makes this release the operator. It must be in `ate-system` and have no actors. |
+| `accessBindings` | `[]` | Roles to grant. Each entry has `atespace`, `role` (`viewer`, `editor` or `owner`) and `members`. The Job must be an owner of the atespace. It adds the members to the access policy of the atespace. It removes nobody, except that the operator sets the owners exactly. So a revoke of another role is a manual `kubectl ate update access-policy`. A member has the prefix `user:`. |
+| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. After each actor delete, the hook lists the actors again and keeps each template that an actor still uses, such as an actor of another client, an actor with the name of the entry that is still listed, or an actor of another agent whose name shares the first 52 characters. A template-only entry has no actor, so an actor with its name is an actor of another client. Then the atespace is not empty, and it stays. If the list fails, the hook fails and deletes no template. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role. If the account has no role in the atespace, the hook fails: the server gives the same answer for a deleted atespace and for a full one, so nothing proves that the actors are gone. The log says how to go on. Turn it on only with Argo CD: Helm does not know the hook, so `helm install` would run the Job at once and delete the actors. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
 | `unregister.exclusiveAtespaces` | `false` | Set it to `true` if no other release uses the atespaces of the actors. The hook then deletes every actor, template and tag in them, also those that a client created at run time. If a client creates an object during the removal, the hook fails and its next try deletes the object. |
 | `waitSeconds` | `900` | The limit of each wait: for the role of the account in its atespace, for `ate-api-server` and for each golden snapshot. A wait that times out fails the Job. The wait for a deleting actor, and for the golden snapshot of the new template of an actor, uses the same limit, but it holds the actor and the Job goes on. |
 | `actorDataWaitSeconds` | `300` | The limit of the wait for the ConfigMap of an actor. The ConfigMap never comes when the values of the actor do not render. The Job then fails and does not try again, so that Argo CD can sync a corrected commit. |
@@ -538,15 +557,14 @@ If an actor was busy, suspend it and sync again. If an actor was held, read the 
 
 ### Access of the Job
 
-The Job sends a projected token of its own service account, with the audience `api.ate-system.svc`. It reaches `ate-api-server` by port-forward. The chart creates a Role in `ate-system`:
+The Job sends a projected token of its own service account, with the audience `api.ate-system.svc`. It calls the Service at `dns:///api.ate-system.svc:443`. Two things decide whether that works:
 
-| Resource | Verbs |
-|---|---|
-| `services`, name `api` | `get` |
-| `pods` | `list` |
-| `pods/portforward` | `get`, `create` |
+- **The network.** The NetworkPolicy of upstream admits only pods in a namespace with the label `ate.dev/api-access=true`. You make the namespace, so you set the label: `kubectl label namespace <namespace> ate.dev/api-access=true`. The chart changes no namespace. If the label is missing, the Job times out and its log names the label. The operator needs no label on `ate-system`, because its chart adds a NetworkPolicy for its Job only.
+- **The role.** The server checks the token and the access policy on every call.
 
-RBAC cannot name a pod that changes on every rollout, so the Role covers every pod in `ate-system`. `kubectl ate` also lists ClusterTrustBundles. Default Kubernetes RBAC allows that for every account.
+The account has no right in Kubernetes. `kubectl ate` lists ClusterTrustBundles to verify the server, and default Kubernetes RBAC allows that for every service account.
+
+> **Warning:** never give an account of an agent `pods/portforward`, or `list` on pods, in `ate-system`. RBAC cannot name a pod that changes on every rollout, so the right covers every pod. A forward to a pod of `atenet-egress` reaches listeners that trust each caller, and they give out the credentials of every actor.
 
 ## Call an actor through the router
 
@@ -682,7 +700,7 @@ It verifies:
 - Resume, suspend and a restore from RustFS after the node-local snapshot is dropped. The snapshot uploads as a multipart object.
 - A template change that moves a suspended actor and keeps its durable directory, and a Job that fails on a running actor.
 - An egress change that updates the policy in place.
-- The roles. The account of one agent cannot read or change an object of another agent, an access policy outside its atespace or the list of atespaces. An agent is added and removed with no manual step, and the removal deletes an actor that another client created.
+- The roles. The account of one agent cannot read or change an object of another agent, an access policy outside its atespace or the list of atespaces. No account of an agent has a right in `ate-system`, and a port-forward to the egress gateway is forbidden. An agent is added and removed with no manual step, and the removal deletes an actor that another client created.
 - The pods request no more than 4 CPUs, the size of a GitHub runner.
 
 It does not verify: IAM access to S3, SELinux enforcement, observability, credential injection, the private CA of the egress gateway, a client that calls the router, several actors, several nodes, a CPU model mismatch, TLS to the registry or the object store.
@@ -710,7 +728,7 @@ Each workaround, the upstream issue behind it, and what to remove when the issue
 | Move an actor only while it is suspended | The server refuses to move a running actor | none known | The busy-actor gate |
 | The operator release, and the wait of the Job for its role | Only a global owner can create an atespace, and an atespace and its access policy have no declarative form | none known | The operator release |
 | The Job passes its own token | `kubectl ate` falls back to the shared `ate-client` account | none known | The token |
-| The Role covers every pod in `ate-system` | Port-forward RBAC cannot name a pod | none known | The Role |
+| The NetworkPolicy of the operator release | The policy of upstream admits a namespace only as a whole | none known | The policy |
 | `--preview` in the registration Job | Each template names a snapshot location, which is a preview feature | none known | The flag |
 | The access bindings of the registration Job | Substrate v1.1.0 has no declarative access policy | none known | The `accessBindings` value |
 | The `examples/onprem/` values and the cluster requirements page | Upstream ships no profile for self-managed clusters | #1782 (not verified) | The examples |

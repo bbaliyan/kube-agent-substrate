@@ -199,7 +199,7 @@ tests:
           pattern: "^RELEASE-NAME-substrate-install-[a-f0-9]{10}$"
       - notEqual:
           path: metadata.name
-          value: RELEASE-NAME-substrate-install-8a1da33132
+          value: RELEASE-NAME-substrate-install-2da232b12e
 
   - it: gives the Job a new name when the tolerations change
     template: templates/job.yaml
@@ -211,7 +211,7 @@ tests:
     asserts:
       - notEqual:
           path: metadata.name
-          value: RELEASE-NAME-substrate-install-8a1da33132
+          value: RELEASE-NAME-substrate-install-2da232b12e
 
   - it: keeps the name when the inputs do not change
     template: templates/job.yaml
@@ -220,12 +220,37 @@ tests:
     asserts:
       - equal:
           path: metadata.name
-          value: RELEASE-NAME-substrate-install-8a1da33132
+          value: RELEASE-NAME-substrate-install-2da232b12e
 
-  - it: refuses an empty list of bootstrap owners, which ate-api-server does not start with
+  - it: refuses a list of bootstrap owners with no name
     template: templates/configmap.yaml
     set:
       config.ateapi.authz.bootstrapOwners: ""
     asserts:
       - failedTemplate:
           errorPattern: "bootstrapOwners"
+
+  - it: refuses a list of bootstrap owners with only separators, which upstream takes for unset
+    template: templates/configmap.yaml
+    set:
+      config.ateapi.authz.bootstrapOwners: ", ,"
+    asserts:
+      - failedTemplate:
+          errorPattern: "bootstrapOwners"
+
+  - it: refuses an install that names no bootstrap owner, because upstream then takes ate-client
+    template: templates/configmap.yaml
+    set:
+      config.ateapi.authz: null
+    asserts:
+      - failedTemplate:
+          errorPattern: "authz"
+
+  - it: accepts two bootstrap owners
+    template: templates/configmap.yaml
+    set:
+      config.ateapi.authz.bootstrapOwners: system:serviceaccount:ate-system:substrate-operator,alice@example.com
+    asserts:
+      - matchRegex:
+          path: data["substrate-install.yaml"]
+          pattern: "bootstrapOwners: system:serviceaccount:ate-system:substrate-operator,alice@example.com"

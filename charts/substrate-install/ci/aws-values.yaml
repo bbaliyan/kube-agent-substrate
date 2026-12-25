@@ -9,5 +9,7 @@ config:
   clusterSize: size0
   ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/example/sa/frontend
   ateapi:
+    authz:
+      bootstrapOwners: system:serviceaccount:ate-system:substrate-operator
     postgres:
       storageClass: gp3

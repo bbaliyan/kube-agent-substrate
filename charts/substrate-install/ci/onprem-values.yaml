@@ -25,6 +25,9 @@ atelet:
 config:
   clusterSize: size0
   ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/example/sa/frontend
+  ateapi:
+    authz:
+      bootstrapOwners: system:serviceaccount:ate-system:substrate-operator
 env:
   - name: ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING
     valueFrom:

@@ -353,6 +353,7 @@ kubectl -n ate-system wait --for=condition=complete job/rustfs-bucket-init --tim
 
 step "Install the control plane with the substrate-install chart"
 kubectl create namespace "$release_ns" >/dev/null
+kubectl label namespace "$release_ns" ate.dev/api-access=true >/dev/null
 policy_values=()
 [ "${POLICY_RELOAD:-0}${GATEWAY:-0}" = 00 ] || policy_values=(-f "$here/credential-provider-values.yaml")
 install_chart() {
@@ -516,9 +517,10 @@ install_registration() {
     --set waitSeconds=300 --set backoffLimit=0 --set job.annotations=null \
     --wait --wait-for-jobs --timeout 15m "$@" >>"$logs/helm-registration.log" 2>&1
 }
-# The operator release: the one bootstrap owner creates each atespace and makes one account its owner.
+# The operator release: the one bootstrap owner creates each atespace and makes one account its only owner.
 # Each argument is <atespace>=<namespace>/<service account>. The atespace of the sample actor is always in the list.
-install_operator() {
+install_operator() { apply_operator "$@" || fail "the operator release failed"; }
+apply_operator() {
   local entry bindings="[]"
   for entry in "$sample_atespace=$release_ns/substrate-registration" "$@"; do
     bindings="$(jq -c --arg atespace "${entry%%=*}" --arg account "${entry#*=}" \
@@ -526,8 +528,8 @@ install_operator() {
   done
   helm upgrade --install operator-substrate-registration charts/substrate-registration -n ate-system \
     --set "image.repository=$cluster_base/substrate-registration" --set "image.digest=$registration_digest" \
-    --set serviceAccount.name=substrate-operator --set job.annotations=null --set-json "accessBindings=$bindings" \
-    --wait --wait-for-jobs --timeout 10m >>"$logs/helm-operator.log" 2>&1 || fail "the operator release failed"
+    --set operator=true --set serviceAccount.name=substrate-operator --set backoffLimit=0 --set job.annotations=null --set-json "accessBindings=$bindings" \
+    --wait --wait-for-jobs --timeout 10m >>"$logs/helm-operator.log" 2>&1
 }
 sample_atespace=harness
 [ "${GATEWAY:-0}" != 1 ] || sample_atespace=egress

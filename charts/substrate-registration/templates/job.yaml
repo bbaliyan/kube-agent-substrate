@@ -49,6 +49,7 @@ spec:
             - {name: WAIT_SECONDS, value: {{ .Values.waitSeconds | quote }}}
             - {name: ACTOR_DATA_WAIT_SECONDS, value: {{ .Values.actorDataWaitSeconds | quote }}}
             - {name: TOKEN_FILE, value: /var/run/ate/token}
+            - {name: OPERATOR, value: {{ .Values.operator | quote }}}
           {{- with .Values.resources }}
           resources:
             {{- toYaml . | nindent 12 }}

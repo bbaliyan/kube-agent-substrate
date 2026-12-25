@@ -1,6 +1,7 @@
 # substrate-registration values of the operator release. Install it in ate-system, after the control plane.
 # Its account is the only bootstrap owner. The Job creates each atespace, and makes the account of one registration
-# release the owner of it. Add one entry for each atespace.
+# release the only owner of it. Add one entry for each atespace.
+operator: true
 serviceAccount:
   name: substrate-operator
 actors: []

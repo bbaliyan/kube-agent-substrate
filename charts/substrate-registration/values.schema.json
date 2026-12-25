@@ -70,7 +70,7 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Runs a PreDelete hook that deletes the actors, templates and empty atespaces. Needs the owner role in each atespace."
+          "description": "Runs a PreDelete hook that deletes the actors and the templates. The operator deletes the empty atespace."
         },
         "exclusiveAtespaces": {
           "type": "boolean",

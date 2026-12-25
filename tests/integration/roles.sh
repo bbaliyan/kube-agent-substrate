@@ -41,6 +41,21 @@ as() {
   [ -s "$file" ] || kubectl -n "${account%%/*}" create token "${account#*/}" --audience api.ate-system.svc --duration 2h >"$file"
   kubectl-ate --preview --token-file "$file" "$@"
 }
+# Runs the Job of the operator alone on these entries, so the log holds one run.
+operator_job() { # <atespace>=<namespace>/<account>...
+  kubectl -n ate-system delete job -l app.kubernetes.io/part-of=substrate-registration --wait >/dev/null
+  kubectl -n ate-system wait pod -l app.kubernetes.io/part-of=substrate-registration --for=delete --timeout=120s >/dev/null
+  apply_operator "$@"
+}
+# The steps of "Correct an access policy" in the README.
+remove_member() { # <member> <-a atespace | --global>
+  local member="$1"
+  shift
+  as "$operator" get access-policy "$@" -o yaml >"$tmp/policy.yaml" || fail "the export of the access policy failed"
+  grep -v -e "- $member\$" "$tmp/policy.yaml" >"$tmp/policy-new.yaml"
+  if cmp -s "$tmp/policy.yaml" "$tmp/policy-new.yaml"; then fail "the exported policy does not have $member"; fi
+  as "$operator" update access-policy "$@" -f "$tmp/policy-new.yaml" >/dev/null || fail "the corrected access policy was refused"
+}
 refused=0
 must_refuse() { # <what> <account> <kubectl-ate arguments...>
   local what="$1" out
@@ -168,21 +183,25 @@ template_a="$(as "$a" get actor agent-a -a agent-a -o json | jq -er .actorTempla
 as agent-a/start create actor run-time -a agent-a --template "$template_a" >/dev/null || fail "an editor of agent-a cannot create an actor"
 as agent-a/start resume actor run-time -a agent-a >/dev/null || fail "an editor of agent-a cannot resume its actor"
 # The operator loses the agent first. The hook uses the role of the agent in its atespace, not the list.
-install_operator agent-b=agent-b/agent-b-registration
-unregister() { # <the condition that the Job must reach>
+operator_job agent-b=agent-b/agent-b-registration || fail "the operator fails on the atespace of a removed agent"
+agent_log ate-system | grep -q "Atespace agent-a stays with its objects" || fail "the operator does not name the atespace of the removed agent"
+unregister() {
   kubectl -n agent-a delete job agent-a-registration-substrate-registrat-unregister --ignore-not-found --wait >/dev/null
   registration_release agent-a helm template agent-a-registration charts/substrate-registration \
     --set unregister.enabled=true --set unregister.exclusiveAtespaces=true -s templates/configmap.yaml -s templates/unregister-job.yaml | kubectl -n agent-a apply -f - >/dev/null
-  kubectl -n agent-a wait --for="condition=$1" job/agent-a-registration-substrate-registrat-unregister --timeout=300s >/dev/null || { agent_log agent-a | tail -20; fail "the unregister hook did not reach the condition $1"; }
+  kubectl -n agent-a wait --for=condition=complete job/agent-a-registration-substrate-registrat-unregister --timeout=300s >/dev/null || { agent_log agent-a | tail -20; fail "the unregister hook did not succeed"; }
 }
-unregister complete
+unregister
 agent_log agent-a >"$logs/roles-unregister.log"
 grep -q "Delete actor agent-a/run-time" "$logs/roles-unregister.log" || fail "the hook did not delete the actor of the other client"
+unregister
+log "the hook succeeds again after a complete run"
+[ "$(as "$operator" get actors -a agent-a -o json | jq '.actors // [] | length')" = 0 ] || fail "an actor of agent-a is left"
+operator_job agent-b=agent-b/agent-b-registration || fail "the operator failed after the removal of agent-a"
 gone="$(as "$operator" get atespace agent-a 2>&1 || true)"
 [[ "$gone" == *NotFound* ]] || fail "the atespace of agent-a is still there: $gone"
-unregister failed
-agent_log agent-a | grep -q "cannot prove that these atespaces are gone or empty: agent-a" || fail "the hook with no role does not say why it fails"
-log "a hook whose account has no role fails, because the server does not tell a deleted atespace from a full one"
+operator_job agent-b=agent-b/agent-b-registration || fail "a second run of the operator failed"
+log "the operator deleted the empty atespace of agent-a"
 state_b | diff - "$tmp/agent-b-before.json" >/dev/null || fail "the removal of agent-a changed agent-b"
 
 step "Add an agent next to a running one"
@@ -203,19 +222,27 @@ as "$operator" get access-policy -a agent-c -o json | jq -e '.bindings == [{role
   fail "the new account is not the only member of the policy of agent-c"
 log "the old account lost its role, and the roles that it gave"
 
+step "Fail on an account that reaches an atespace from outside its instance"
+moved=(agent-b=agent-b/agent-b-registration agent-c=agent-c-new/agent-c-registration)
+as "$operator" get access-policy -a agent-b -o json |
+  jq '.bindings += [{role: "viewer", members: ["user:system:serviceaccount:runner:gate"]}]' >"$tmp/policy.json"
+as agent-b/agent-b-registration update access-policy -a agent-b -f "$tmp/policy.json" >/dev/null || fail "the owner of agent-b cannot write its policy"
+if operator_job "${moved[@]}"; then fail "the operator accepted an account outside the namespace of agent-b"; fi
+agent_log ate-system | grep -q "  viewer: user:system:serviceaccount:runner:gate" || fail "the operator does not name the account"
+remove_member user:system:serviceaccount:runner:gate -a agent-b
+operator_job "${moved[@]}" || fail "the operator still fails after the correction"
+# The namespace of agent-c goes to another instance, and its atespace is still there.
+if operator_job agent-b=agent-b/agent-b-registration agent-d=agent-c-new/agent-d-registration; then fail "the operator accepted a new instance in the namespace of an old one"; fi
+agent_log ate-system | grep -q "FAILED: atespace agent-c is not in the list" || fail "the operator does not name the old atespace"
+log "the operator names both accounts, and the README commands correct a policy"
+
 step "Fail on a role in the global access policy"
 printf '{"bindings":[{"role":"viewer","members":["user:system:serviceaccount:agent-b:left-over"]}]}' >"$tmp/global.json"
 as "$operator" create access-policy --global -f "$tmp/global.json" >/dev/null || fail "the operator cannot write the global access policy"
-operator_job() { # runs the Job of the operator again on the same inputs
-  kubectl -n ate-system delete job -l app.kubernetes.io/part-of=substrate-registration --wait >/dev/null
-  kubectl -n ate-system wait pod -l app.kubernetes.io/part-of=substrate-registration --for=delete --timeout=120s >/dev/null
-  apply_operator agent-b=agent-b/agent-b-registration agent-c=agent-c-new/agent-c-registration
-}
-if operator_job; then fail "the operator accepted a role in the global access policy"; fi
+if operator_job "${moved[@]}"; then fail "the operator accepted a role in the global access policy"; fi
 agent_log ate-system | grep -q "viewer: user:system:serviceaccount:agent-b:left-over" || fail "the operator does not name the account"
-as "$operator" get access-policy --global -o json | jq 'del(.bindings)' >"$tmp/global.json"
-as "$operator" update access-policy --global -f "$tmp/global.json" >/dev/null || fail "the operator cannot empty the global access policy"
-operator_job || fail "the operator still fails after the global access policy is empty"
+remove_member user:system:serviceaccount:agent-b:left-over --global
+operator_job "${moved[@]}" || fail "the operator still fails after the global access policy is empty"
 log "the operator names the account, and passes after the role is gone"
 
 # The way in for a person: kubectl ate mints the token of the operator.

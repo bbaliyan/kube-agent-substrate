@@ -48,16 +48,6 @@ app.kubernetes.io/part-of: substrate-registration
 {{ $binding.atespace }} {{ $binding.role }} {{ $member }}
 {{ end -}}
 {{- end -}}
-{{- /* The hook must delete an atespace, which needs the owner role. The operator release grants it. A release that is its own bootstrap owner, with no operator release, grants it to itself here, so that the hook does not depend on the bootstrapOwners list. */ -}}
-{{- if .Values.unregister.enabled -}}
-{{- $seen := dict -}}
-{{- range $actor := .Values.actors -}}
-{{- if not (hasKey $seen $actor.atespace) -}}
-{{- $_ := set $seen $actor.atespace true -}}
-{{ $actor.atespace }} owner user:system:serviceaccount:{{ $.Release.Namespace }}:{{ include "substrate-registration.serviceAccountName" $ }}
-{{ end -}}
-{{- end -}}
-{{- end -}}
 {{- end -}}
 
 {{- /* Names the Job and its ConfigMap. A change to anything in the pod spec or the inputs gives a new name. The same inputs find the Job already there. */ -}}

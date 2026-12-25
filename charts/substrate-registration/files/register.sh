@@ -37,7 +37,8 @@
 #
 # Rights: only a global owner can create an atespace. The operator release (OPERATOR=true) creates each one and sets its
 # owners to exactly those of /scripts/bindings. So the Job of an agent waits for that role, and never needs a right
-# outside its own atespace. The operator fails when the global access policy grants a role: it never writes one there.
+# outside its own atespace. The operator also deletes each atespace that /scripts/bindings does not list, if it is empty.
+# It fails when an account can reach an atespace that it must not reach (see verify_atespaces and verify_global_policy).
 #
 # Every call goes to the Service of the API. Without --endpoint, kubectl ate forwards a port to a pod, and the right to
 # do that reaches every pod of the control plane, also the listeners of the egress gateway that trust each caller.
@@ -63,7 +64,9 @@ export ATE_NAMESPACE="$NS"
 
 BUSY=()
 HELD=()
+FAILED=0
 SETTLED=1
+DELETED=0
 TRANSIENT_TIMED_OUT=0
 SEEN_ATESPACES=" "
 LAST_ERROR=""
@@ -599,8 +602,6 @@ reconcile_owners() {
       continue
     fi
     if jq -e --argjson owners "$owners" '[.bindings[]? | select(.role == "owner") | .members[]?] | unique == $owners' <<<"$live" >/dev/null; then
-      # The Job cannot know which of these an agent asked for, so the log names them for a person to verify.
-      jq -r --arg atespace "$atespace" '.bindings[]? | select(.role != "owner") | "Atespace \($atespace): \(.role) for \(.members // [] | join(", "))"' <<<"$live"
       return 0
     fi
     log "Set the owners of $atespace to $owners. They were: $(jq -c '[.bindings[]? | select(.role == "owner") | .members[]?]' <<<"$live")"
@@ -626,17 +627,49 @@ reconcile_owners() {
   exit 1
 }
 
-# Names each atespace that the bindings do not list. Its owner keeps the role: the unregister hook of a removed agent
-# needs it, and this Job cannot know whether that hook still has to run.
-report_unlisted_atespaces() {
-  local names name
+# Prints the namespaces of the listed owners as a JSON array: of one atespace, or of all with no argument.
+owner_namespaces() {
+  jq -Rnc --arg atespace "${1:-}" '
+    [inputs | split(" ") | select(.[1] == "owner" and ($atespace == "" or .[0] == $atespace)) | .[2]
+      | capture("^user:system:serviceaccount:(?<namespace>[^:]+):").namespace] | unique' <"$BINDINGS"
+}
+
+# Deletes each atespace that the bindings do not list, if it is empty. The server refuses the delete of any other one,
+# so no actor is lost. The unregister hook of its agent empties it, and needs its role for that, so the role stays.
+# Then it verifies who can reach each atespace that stays, because the owner of an atespace writes its policy:
+#   not listed  no member can be in the namespace of a listed instance. That instance would reach the old actors.
+#   listed      each member is in the namespace of a listed owner, or the bindings of this release name it.
+verify_atespaces() {
+  local names name foreign
   fetch get atespaces || return 0
   names=$(jq -r '.atespaces[]? | .metadata.name' <<<"$FETCHED")
-  while IFS= read -r name; do
+  while IFS= read -r -u 4 name; do
     [ -n "$name" ] || continue
-    cut -d' ' -f1 "$BINDINGS" | grep -qxF -- "$name" ||
-      log "Atespace $name is not in the list. Its actors and its access policy stay. If its agent is removed for good, delete it with kubectl ate."
-  done <<<"$names"
+    if cut -d' ' -f1 "$BINDINGS" | grep -qxF -- "$name"; then
+      fetch get access-policy -a "$name" || continue
+      foreign=$(jq -r --arg atespace "$name" --argjson namespaces "$(owner_namespaces "$name")" --rawfile named "$BINDINGS" '
+        .bindings[]? | .role as $role | .members[]?
+        | select([capture("^user:system:serviceaccount:(?<namespace>[^:]+):").namespace] - $namespaces != [] or (startswith("user:system:serviceaccount:") | not))
+        | select("\($atespace) \($role) \(.)" as $line | $named | split("\n") | index($line) == null)
+        | "  \($role): \(.)"' <<<"$FETCHED")
+      [ -n "$foreign" ] || continue
+      log "FAILED: these accounts have a role in atespace $name, but they are not in the namespace of its instance, and accessBindings of the operator does not name them:"
+    else
+      log "Atespace $name is not in the list. Delete it, if it is empty."
+      if delete_object atespace "$name"; then continue; fi
+      fetch get access-policy -a "$name" || continue
+      log "Atespace $name stays with its objects. These accounts have a role in it:"
+      jq -r '.bindings[]? | .role as $role | .members[]? | "  \($role): \(.)"' <<<"$FETCHED"
+      foreign=$(jq -r --argjson namespaces "$(owner_namespaces)" '
+        .bindings[]? | .role as $role | .members[]?
+        | select([capture("^user:system:serviceaccount:(?<namespace>[^:]+):").namespace] | . != [] and . - $namespaces == [])
+        | "  \($role): \(.)"' <<<"$FETCHED")
+      [ -n "$foreign" ] || continue
+      log "FAILED: atespace $name is not in the list, but these accounts in the namespace of a listed instance have a role in it:"
+    fi
+    log "$foreign"
+    FAILED=1
+  done 4<<<"$names"
 }
 
 # The global policy gives a role in every atespace. This Job writes none, so whoever is in it was put there by another
@@ -648,8 +681,7 @@ verify_global_policy() {
   [ -n "$granted" ] || return 0
   log "FAILED: the global access policy gives these accounts a role in every atespace, and the operator did not write it:"
   log "$granted"
-  log "Remove them as the operator with: kubectl ate update access-policy --global. Then sync again."
-  exit 1
+  FAILED=1
 }
 
 # Deletes every actor, template and tag of an atespace, whoever made them. The actors go first, because the server needs
@@ -663,38 +695,24 @@ empty_atespace() {
     while IFS= read -r -u 4 name; do
       [ -n "$name" ] || continue
       log "Delete ${entry%:*} $atespace/$name"
+      DELETED=$((DELETED + 1))
       delete_object "${entry%:*}" "$name" -a "$atespace" || exit 1
     done 4<<<"$names"
   done
 }
 
-# Removes what the plan registered: each actor, its templates, and then each atespace that is empty.
+# Removes what the plan registered: each actor, then its templates. A template that another actor uses stays.
 # A template-only entry has no actor of its own, so the hook deletes only its templates.
-# With EXCLUSIVE_ATESPACES it empties each atespace first, so the actors that a client created at run time go too.
-# It runs as the PreDelete hook, only when unregister.enabled is true. The atespace delete needs the
-# owner role, which the Job holds in each atespace. An atespace that another
-# agent still uses answers FailedPrecondition, and the script leaves it. Each step accepts NotFound.
-# An account with no role gets PermissionDenied, whether the atespace is gone or full. That proves nothing, so the hook
-# fails, and Argo CD keeps the Application. A delete of an atespace deletes the role too, so this can also happen to a
-# hook that runs again after a complete removal. Only an operator can tell the two apart.
+# With EXCLUSIVE_ATESPACES it empties each atespace, so the actors that a client created at run time go too.
+# It runs as the PreDelete hook, only when unregister.enabled is true. It keeps the atespace and its access policy, so
+# the account keeps its role, and a repeat finds nothing and succeeds. The operator deletes an empty atespace.
+# Each step accepts NotFound. Any other error fails the hook, and Argo CD keeps the Application.
 unregister() {
-  local actor atespace mode atespaces=" " denied=" " in_use
+  local actor atespace mode atespaces=" " in_use
   while read -r -u 3 actor atespace _ _ mode; do
     [ -n "$actor" ] || continue
-    case "$denied" in *" $atespace "*) continue ;; esac
     case "$atespaces" in *" $atespace "*) ;; *)
       wait_until "ate-api-server answers for atespace $atespace" read_atespace "$atespace"
-      case "$ATESPACE" in
-        missing)
-          log "Atespace $atespace is gone."
-          continue
-          ;;
-        denied)
-          log "This account has no role in atespace $atespace: $LAST_ERROR"
-          denied="$denied$atespace "
-          continue
-          ;;
-      esac
       atespaces="$atespaces$atespace "
       ;;
     esac
@@ -703,25 +721,21 @@ unregister() {
       log "Delete actor $atespace/$actor"
       delete_object actor "$actor" -a "$atespace" || exit 1
     fi
-    # A fresh list after the delete, as a plain assignment: a failed list stops the hook. A template that an actor
-    # of another agent or client uses stays, and then the atespace is not empty and stays too.
+    # A fresh list after the delete, as a plain assignment: a failed list stops the hook.
     in_use=$(templates_in_use "$atespace")
     delete_old_templates "$actor" "$atespace" "" "$in_use"
   done 3<"$PLAN"
-  for atespace in $atespaces; do
-    [ "$EXCLUSIVE_ATESPACES" != true ] || empty_atespace "$atespace"
-    log "Delete atespace $atespace"
-    if delete_object atespace "$atespace"; then :; elif [ "$EXCLUSIVE_ATESPACES" = true ]; then
-      log "FAILED: a client still creates objects in atespace $atespace. The next try deletes them."
-      exit 1
-    else
-      log "Atespace $atespace is not empty. Another agent uses it, so it stays."
-    fi
-  done
-  if [ "$denied" != " " ]; then
-    log "FAILED: this account cannot prove that these atespaces are gone or empty:$denied"
-    log "Run kubectl ate get atespace <name> as the operator. If it answers NotFound, nothing is left: delete this Job, or the finalizer of the Application. If the atespace exists, give the account its owner role again, and this hook deletes the objects."
-    exit 1
+  if [ "$EXCLUSIVE_ATESPACES" = true ]; then
+    for atespace in $atespaces; do
+      empty_atespace "$atespace"
+      # The second pass proves it. A client can create an actor after the first list.
+      DELETED=0
+      empty_atespace "$atespace"
+      if [ "$DELETED" -gt 0 ]; then
+        log "FAILED: a client still creates objects in atespace $atespace. The next try deletes them."
+        exit 1
+      fi
+    done
   fi
   log "Unregistration done."
 }
@@ -754,7 +768,7 @@ if [ -s "$BINDINGS" ]; then
 fi
 
 if [ "$OPERATOR" = true ]; then
-  report_unlisted_atespaces
+  verify_atespaces
   verify_global_policy
 fi
 
@@ -767,7 +781,10 @@ if [ "${#HELD[@]}" -gt 0 ]; then
   log "FAILED: the sync left these actors as they are:"
   printf '  %s\n' "${HELD[@]}"
 fi
-if [ "${#BUSY[@]}" -gt 0 ] || [ "${#HELD[@]}" -gt 0 ]; then
+if [ "$FAILED" = 1 ]; then
+  log "Remove these roles, or name the accounts in accessBindings, and sync again. The README of kube-agent-substrate gives the commands: Correct an access policy."
+fi
+if [ "$FAILED" = 1 ] || [ "${#BUSY[@]}" -gt 0 ] || [ "${#HELD[@]}" -gt 0 ]; then
   exit 1
 fi
 log "Registration done."

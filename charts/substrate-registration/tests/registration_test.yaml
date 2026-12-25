@@ -106,18 +106,6 @@ tests:
           value: |
             pr-review reviews pr-review-453ef36640 4f53cda18c template
 
-  - it: makes the Job an owner of the atespace of a template-only entry, so the hook can delete its template
-    template: templates/configmap.yaml
-    set:
-      unregister.enabled: true
-      actors:
-        - {name: workspace, atespace: sessions, templateOnly: true}
-    asserts:
-      - equal:
-          path: data.bindings
-          value: |
-            sessions owner user:system:serviceaccount:NAMESPACE:RELEASE-NAME-substrate-registration
-
   - it: runs the pinned image with the service account token as the credential
     template: templates/job.yaml
     asserts:
@@ -209,7 +197,10 @@ tests:
           errorPattern: "members"
 
   - it: grants the owner role of an atespace, which the operator release gives to the account of each agent
+    template: templates/configmap.yaml
+    release: {namespace: ate-system}
     set:
+      operator: true
       actors: []
       accessBindings:
         - atespace: reviews
@@ -346,42 +337,14 @@ tests:
             name: actors
         any: true
 
-  - it: makes the Job an owner of each atespace of its actors, once, when unregister is enabled
+  - it: grants the Job no role, because the operator does
     template: templates/configmap.yaml
-    values:
-      - ../ci/aws-values.yaml
     set:
       unregister.enabled: true
-      actors:
-        - {name: a, atespace: reviews}
-        - {name: b, atespace: reviews}
-        - {name: c, atespace: ops}
-    asserts:
-      - equal:
-          path: data.bindings
-          value: |
-            reviews owner user:system:serviceaccount:NAMESPACE:RELEASE-NAME-substrate-registration
-            ops owner user:system:serviceaccount:NAMESPACE:RELEASE-NAME-substrate-registration
-
-  - it: adds no owner binding when unregister is off
-    template: templates/configmap.yaml
     asserts:
       - equal:
           path: data.bindings
           value: ""
-
-  - it: keeps the owner binding of the Job next to the bindings of the user
-    template: templates/configmap.yaml
-    set:
-      unregister.enabled: true
-      accessBindings:
-        - atespace: reviews
-          role: editor
-          members: [user:system:serviceaccount:agents:idle-suspend]
-    asserts:
-      - matchRegex:
-          path: data.bindings
-          pattern: "reviews editor user:system:serviceaccount:agents:idle-suspend\nreviews owner "
 
   - it: empties an atespace only when the values say that no other release uses it
     template: templates/unregister-job.yaml

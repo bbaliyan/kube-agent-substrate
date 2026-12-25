@@ -46,6 +46,17 @@ names_in() {
     esac
   done
 }
+# An account of an agent has its role in the policy of the atespace. No atespace, no role: the answer is PermissionDenied.
+if [ -n "${AGENT_ACCOUNT:-}" ]; then
+  t="$space"; [ "$2" != atespace ] || t="${3:-}"
+  [ -e "$s/api-down" ] || [ -e "$s/atespaces/$t" ] || { echo "rpc error: code = PermissionDenied desc = lacks a role in the atespace" >&2; exit 1; }
+fi
+# The Job loses its pod after this number of deletes.
+if [ "$1" = delete ] && [ -e "$s/stop-after" ]; then
+  n=$(cat "$s/stop-after")
+  if [ "$n" = 0 ]; then echo "stub: the pod is gone" >&2; exit 1; fi
+  echo $((n - 1)) >"$s/stop-after"
+fi
 rec() { if [ "$space" = apps ]; then echo "$*"; else echo "$* @$space"; fi >>"$s/calls"; }
 verb="$1"; kind="$2"; name="${3:-}"
 case "$verb $kind" in
@@ -138,7 +149,8 @@ case "$verb $kind" in
     read -r t _ <"$s/actors/$(key "$name")"; echo "$t ACTOR_STATE_RUNNING" >"$s/actors/$(key "$name")" ;;
   "delete actor") [ ! -e "$s/fail-delete" ] || { echo "rpc error: code = Unavailable desc = control plane busy" >&2; exit 1; }
     [ -e "$s/actors/$(key "$name")" ] || missing
-    rec "delete actor $name"; rm -f "$s/actors/$(key "$name")" "$s/policies/$(key "$name")" ;;
+    rec "delete actor $name"; rm -f "$s/actors/$(key "$name")" "$s/policies/$(key "$name")"
+    [ ! -e "$s/respawn" ] || touch "$s/actors/$(key "$name")" ;;
   "get tags") names_in tags | jq -R '{metadata:{name:.}}' | jq -s '{tags:.}' ;;
   "delete tag") rec "delete tag $name"; rm -f "$s/tags/$(key "$name")" ;;
   "delete atespace") [ -e "$s/atespaces/$name" ] || missing
@@ -164,7 +176,7 @@ case "$verb $kind" in
     echo "create access-policy $atespace_arg" >>"$s/calls"
     # Another client writes the policy first: ours is refused, and the other write stays.
     if [ -e "$s/race-create" ]; then
-      echo '{"bindings":[{"role":"editor","members":["user:other"]}],"metadata":{"uid":"p1","version":"1"}}' >"$s/access/$atespace_arg"
+      echo '{"bindings":[{"role":"editor","members":["user:system:serviceaccount:a:other"]}],"metadata":{"uid":"p1","version":"1"}}' >"$s/access/$atespace_arg"
       rm "$s/race-create"
       echo "rpc error: code = AlreadyExists desc = AccessPolicy already exists" >&2; exit 1
     fi
@@ -174,7 +186,7 @@ case "$verb $kind" in
     echo "update access-policy $atespace_arg" >>"$s/calls"
     # The policy changed after the read: the server answers Aborted once, and the other write is stored.
     if [ -e "$s/race-update" ]; then
-      echo '{"bindings":[{"role":"editor","members":["user:other"]}],"metadata":{"uid":"p1","version":"1"}}' >"$s/access/$atespace_arg"
+      echo '{"bindings":[{"role":"editor","members":["user:system:serviceaccount:a:other"]}],"metadata":{"uid":"p1","version":"1"}}' >"$s/access/$atespace_arg"
       rm "$s/race-update"
       echo "rpc error: code = Aborted desc = AccessPolicy version conflict" >&2; exit 1
     fi
@@ -192,7 +204,7 @@ run() {
 
 run_unregister() {
   : >"$work/state/calls"
-  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="${plan_file:-$work/plan}" BINDINGS="$work/bindings" TMPDIR="$work/tmp" POLL_SECONDS=0 WAIT_SECONDS=1 bash "$here/../files/register.sh" unregister >"$work/out" 2>&1
+  PATH="$work/bin:$PATH" STATE="$work/state" ACTORS_DIR="$work/actors" PLAN="${plan_file:-$work/plan}" BINDINGS="$work/bindings" TMPDIR="$work/tmp" POLL_SECONDS=0 WAIT_SECONDS=1 AGENT_ACCOUNT=1 bash "$here/../files/register.sh" unregister >"$work/out" 2>&1
 }
 
 pass() { run || { cat "$work/out"; echo "FAIL: $1 (the script failed)" >&2; exit 1; }; }
@@ -677,7 +689,7 @@ expect_calls "create atespace race
 create access-policy race
 update access-policy race
 " "a create that finds a policy written first adds the member to it"
-check_access race '(.bindings[0].members | length) == 2 and (.bindings[0].members | index("user:other") != null)' "the write of the other client stays"
+check_access race '(.bindings[0].members | length) == 2 and (.bindings[0].members | index("user:system:serviceaccount:a:other") != null)' "the write of the other client stays"
 
 # An update that loses a race: the Job reads again, and the other write and the grant are both there.
 printf 'race editor user:system:serviceaccount:pr-agent:third\n' >"$work/bindings"
@@ -686,7 +698,7 @@ pass "binding, aborted update"
 expect_calls "update access-policy race
 update access-policy race
 " "an update that the server aborts is read again and applied to the newer policy"
-check_access race '(.bindings[0].members | sort) == ["user:other", "user:system:serviceaccount:pr-agent:third"]' "the write of the other client and the grant are both there"
+check_access race '(.bindings[0].members | sort) == ["user:system:serviceaccount:a:other", "user:system:serviceaccount:pr-agent:third"]' "the write of the other client and the grant are both there"
 
 # A live policy with no bindings key, and a binding with no members list.
 printf '{"metadata":{"uid":"p1","version":"1"}}\n' >"$work/state/access/bare"
@@ -701,44 +713,39 @@ expect_calls "update access-policy bare
 " "a binding with no members list takes the member"
 check_access bare '.bindings[0].members == ["user:system:serviceaccount:pr-agent:substrate-idle-suspend"]' "the member is the only one of the binding"
 
-# Unregister: the actor, then its templates, then the atespace when it is empty. NotFound is success.
+# Unregister: the actor, then its templates. NotFound is success. The atespace stays, and with it the role of the account.
 configure "$t1" two
 rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*
 pass "unregister setup"
-: >"$work/state/calls"
 run_unregister || { cat "$work/out"; echo "FAIL: unregister failed" >&2; exit 1; }
 expect_calls "delete actor web
 delete actor-template web-$t1
-delete atespace apps
-" "unregister deletes the actor, then its template, then the empty atespace"
-[ ! -e "$work/state/atespaces/apps" ] || { echo "FAIL: the atespace is still there" >&2; exit 1; }
+" "unregister deletes the actor, then its template"
+[ -e "$work/state/atespaces/apps" ] || { echo "FAIL: the hook deleted the atespace, and with it its own role" >&2; exit 1; }
 
 run_unregister || { cat "$work/out"; echo "FAIL: a repeat of unregister failed" >&2; exit 1; }
 expect_calls "" "a repeat of unregister finds nothing and succeeds"
 
-# Two actors share an atespace: it is deleted once, after both actors.
+# Two actors share an atespace.
 printf 'web apps web-%s egress-two
 web2 apps web2-%s egress-two
 ' "$t1" "$t1" >"$work/plan"
-touch "$work/state/atespaces/apps" "$work/state/actors/web" "$work/state/actors/web2" "$work/state/templates/web-$t1" "$work/state/templates/web2-$t1"
+touch "$work/state/actors/web" "$work/state/actors/web2" "$work/state/templates/web-$t1" "$work/state/templates/web2-$t1"
 run_unregister || { cat "$work/out"; echo "FAIL: unregister of two actors failed" >&2; exit 1; }
 expect_calls "delete actor web
 delete actor-template web-$t1
 delete actor web2
 delete actor-template web2-$t1
-delete atespace apps
-" "two actors in one atespace are deleted before the atespace, which is deleted once"
+" "two actors in one atespace are deleted"
 
-# Another agent still uses the atespace: the server answers FailedPrecondition and the script leaves it.
+# Another agent still uses the atespace: its actor stays.
 printf 'web apps web-%s egress-two
 ' "$t1" >"$work/plan"
-touch "$work/state/atespaces/apps" "$work/state/actors/web" "$work/state/templates/web-$t1" "$work/state/actors/other"
+touch "$work/state/actors/web" "$work/state/templates/web-$t1" "$work/state/actors/other"
 run_unregister || { cat "$work/out"; echo "FAIL: a shared atespace failed the hook" >&2; exit 1; }
 expect_calls "delete actor web
 delete actor-template web-$t1
-" "an atespace that is not empty stays, and the hook still succeeds"
-grep -q "not empty" "$work/out"
-echo "ok: the hook says why the atespace stays"
+" "the actor of another agent stays, and the hook succeeds"
 
 # Any other error fails the hook, so Argo CD does not delete the Application over live objects.
 touch "$work/state/fail-delete" "$work/state/actors/web"
@@ -746,25 +753,13 @@ if run_unregister; then echo "FAIL: an unexpected error did not fail the hook" >
 expect_calls "" "an error other than NotFound and FailedPrecondition fails the hook"
 rm "$work/state/fail-delete"
 
-# PermissionDenied is the answer for a deleted atespace and for one that is full of actors. It is no proof, so it fails.
+# An account with no role cannot know what is left. The hook fails, and Argo CD keeps the Application.
+rm "$work/state/atespaces/apps"
 for exclusive in false true; do
-  echo 99 >"$work/state/deny-atespace"
   if EXCLUSIVE_ATESPACES="$exclusive" run_unregister; then echo "FAIL: an account with no role passed for a complete removal" >&2; exit 1; fi
   expect_calls "" "an account with no role in the atespace fails the hook (exclusive: $exclusive)"
-  must_match "cannot prove that these atespaces are gone or empty: apps" "the hook names the atespace"
+  must_match "PermissionDenied" "the hook shows the answer of the server"
 done
-[ -e "$work/state/actors/web" ] || { echo "FAIL: the test proves nothing: no actor was left" >&2; exit 1; }
-rm "$work/state/deny-atespace"
-# One atespace without a role does not stop the removal of the others.
-printf 'web2 gone web2-%s egress-two\nweb apps web-%s egress-two\n' "$t1" "$t1" >"$work/plan"
-rm -rf "$work/state"/{actors,templates}/*
-echo 1 >"$work/state/deny-atespace"
-if run_unregister; then echo "FAIL: one denied atespace of two passed" >&2; exit 1; fi
-must_match "gone or empty: gone" "the hook names only the atespace without a role"
-[ ! -e "$work/state/atespaces/apps" ] || { echo "FAIL: the hook left the atespace that it owns" >&2; exit 1; }
-echo "ok: the hook empties the atespaces that it owns before it fails for the other"
-rm -f "$work/state/deny-atespace"
-printf 'web apps web-%s egress-two\n' "$t1" >"$work/plan"
 # No answer from the server is not an answer: the hook logs once, then times out with the error.
 touch "$work/state/api-down" "$work/state/atespaces/apps"
 if run_unregister; then echo "FAIL: an unavailable server did not fail the hook" >&2; exit 1; fi
@@ -774,6 +769,7 @@ must_match "ate.dev/api-access=true" "a stuck hook names the label that opens th
 echo "ok: a stuck hook logs the wait and the last error"
 rm "$work/state/api-down"
 
+rm -rf "$work/state"/{actors,templates}/*
 # An atespace of this agent only: the actors that a client created at run time go too, with their templates and tags.
 echo "web-$t1 ACTOR_STATE_RUNNING" >"$work/state/actors/run-time-1"
 echo "own-template ACTOR_STATE_SUSPENDED" >"$work/state/actors/run-time-2"
@@ -786,23 +782,37 @@ delete actor run-time-2
 delete actor-template own-template
 delete actor-template web-$t1
 delete tag copy
-delete atespace apps
-" "unregister of an exclusive atespace deletes every actor, then every template and tag, then the atespace"
+" "unregister of an exclusive atespace deletes every actor, then every template and tag"
   fi
 done
 expect_calls "" "a repeat for an exclusive atespace finds nothing"
 [ -e "$work/state/actors/ops.other" ] || { echo "FAIL: unregister deleted an actor of another atespace" >&2; exit 1; }
 rm "$work/state/actors/ops.other"
+# The Job can stop after each delete. The next try finishes the removal, also when the last one did everything and only
+# its report is missing.
+for stop in 0 1 2 3; do
+  touch "$work/state/tags/copy" "$work/state/templates/own-template"
+  echo "own-template ACTOR_STATE_SUSPENDED" >"$work/state/actors/run-time-1"
+  echo "$stop" >"$work/state/stop-after"
+  status=0
+  EXCLUSIVE_ATESPACES=true run_unregister || status=$?
+  [ "$status" = "$([ "$stop" = 3 ] && echo 0 || echo 1)" ] || { cat "$work/out"; echo "FAIL: a stop after $stop deletes ended with $status" >&2; exit 1; }
+  rm "$work/state/stop-after"
+  EXCLUSIVE_ATESPACES=true run_unregister || { cat "$work/out"; echo "FAIL: the try after a stop after $stop deletes failed" >&2; exit 1; }
+  [ -z "$(ls "$work/state/actors" "$work/state/templates" "$work/state/tags" | grep -v -e '^$' -e ':$')" ] || { echo "FAIL: objects are left after a stop after $stop deletes" >&2; exit 1; }
+  echo "ok: a try after a stop after $stop deletes finishes the removal"
+done
 # A list that fails must not read as an empty atespace.
 touch "$work/state/atespaces/apps" "$work/state/actors/run-time-1" "$work/state/malformed-actor-list"
 if EXCLUSIVE_ATESPACES=true run_unregister; then echo "FAIL: a list that is no JSON did not fail the hook" >&2; exit 1; fi
 expect_calls "" "a list that cannot be read stops the removal of an exclusive atespace"
 rm "$work/state/malformed-actor-list"
-touch "$work/state/null-actor-list"
-if EXCLUSIVE_ATESPACES=true run_unregister; then echo "FAIL: an actor that the list lacks did not fail the hook" >&2; exit 1; fi
+# A client that creates an actor after each delete.
+touch "$work/state/respawn"
+if EXCLUSIVE_ATESPACES=true run_unregister; then echo "FAIL: a client that creates actors did not fail the hook" >&2; exit 1; fi
 must_match "FAILED: a client still creates objects" "the hook says why it fails"
-expect_calls "" "an exclusive atespace that is not empty fails the hook, so it runs again"
-rm "$work/state/null-actor-list" "$work/state/actors/run-time-1"
+echo "ok: an exclusive atespace that a client fills again fails the hook, so it runs again"
+rm "$work/state/respawn"; rm -f "$work/state/actors/run-time-1"
 
 # The Job of an agent runs before the operator has made its atespace and granted the role: it waits.
 rm -rf "$work/state"/{actors,templates,policies,atespaces}/*
@@ -833,48 +843,98 @@ create access-policy b
 check_access a '.bindings == [{role: "owner", members: ["user:system:serviceaccount:a:a-registration"]}]' "the owner of an atespace is the account of its agent only"
 operator=true pass "operator, repeat"
 expect_calls "" "a repeat of the operator changes nothing"
+
+# An agent was removed. Its hook may still have to run, so an atespace with objects stays, with its policy.
 cp "$work/state/access/a" "$work/a-before"
 printf 'b owner user:system:serviceaccount:b:b-registration\n' >"$work/bindings"
+echo "t ACTOR_STATE_SUSPENDED" >"$work/state/actors/a.left"
 operator=true pass "operator, agent removed"
-expect_calls "" "the operator leaves the atespace and the role of a removed agent, which its hook needs"
+expect_calls "" "the operator leaves an atespace that is not empty"
+cmp -s "$work/a-before" "$work/state/access/a" || { echo "FAIL: the policy of a removed agent changed" >&2; exit 1; }
 must_match "Atespace a is not in the list" "the operator names the atespace of a removed agent"
-must_not_match "Atespace b is not in the list" "the operator names only atespaces that are not in the list"
+must_match "  owner: user:system:serviceaccount:a:a-registration" "the operator prints the bindings of that atespace"
+must_not_match "Atespace b " "the operator names only atespaces that are not in the list"
+rm "$work/state/actors/a.left"
+operator=true pass "operator, after the hook"
+expect_calls "delete atespace a
+" "the operator deletes the atespace once it is empty, and keeps the empty one that is listed"
+operator=true pass "operator, after the hook, repeat"
+expect_calls "" "a second run of the operator finds nothing to delete"
 : >"$work/bindings"
 operator=true pass "operator, no agents"
-expect_calls "" "the operator needs no agents"
-cmp -s "$work/a-before" "$work/state/access/a" || { echo "FAIL: the policy of a removed agent changed" >&2; exit 1; }
+expect_calls "delete atespace b
+" "the operator needs no agents"
+touch "$work/state/atespaces/a"
+pass "a release that is not the operator"
+expect_calls "" "only the operator deletes atespaces"
+
+# Who can reach an atespace. The owner of an atespace writes its policy, so the operator verifies it after each change.
+account() { echo "user:system:serviceaccount:$1"; }
+policy_of() { printf '{"bindings":%s,"metadata":{"uid":"p1","version":"1"}}\n' "$2" >"$work/state/access/$1"; touch "$work/state/atespaces/$1"; }
+refused() { if operator=true run; then echo "FAIL: $1" >&2; cat "$work/out" >&2; exit 1; fi; }
+# An atespace that is not listed, with an account in the namespace of a listed instance.
+printf 'b owner %s\n' "$(account b:b-registration)" >"$work/bindings"
+echo "t ACTOR_STATE_SUSPENDED" >"$work/state/actors/a.left"
+policy_of a "[{\"role\":\"owner\",\"members\":[\"$(account a:a-registration)\"]},{\"role\":\"editor\",\"members\":[\"$(account b:other)\"]}]"
+refused "an account in the namespace of a listed instance reaches an atespace that is not listed"
+must_match "FAILED: atespace a is not in the list" "the operator names the atespace"
+[ "$(sed -n '/^FAILED: atespace a/,$p' "$work/out" | grep -c '^  ')" = 1 ] || { echo "FAIL: the operator does not name exactly one account" >&2; exit 1; }
+sed -n '/^FAILED: atespace a/,$p' "$work/out" | grep -qxF "  editor: $(account b:other)" || { echo "FAIL: the operator names the wrong account" >&2; exit 1; }
+echo "ok: an instance cannot inherit an atespace with its namespace"
+expect_calls "create atespace b
+create access-policy b
+" "the owners are set before the operator fails"
+rm "$work/state/actors/a.left"
+operator=true pass "operator, the old atespace is empty"
+expect_calls "delete atespace a
+" "an empty atespace goes, also with such an account"
+# A listed atespace, with accounts outside the namespaces of its owners.
+clients="[{\"role\":\"owner\",\"members\":[\"$(account b:b-registration)\"]},{\"role\":\"viewer\",\"members\":[\"$(account b:gate)\",\"$(account runner:start)\",\"user:alice\",\"$(account bb:gate)\"]}]"
+policy_of b "$clients"
+printf 'b owner %s\nc owner %s\n' "$(account b:b-registration)" "$(account runner:c-registration)" >"$work/bindings"
+refused "an account of another namespace reaches a listed atespace"
+[ "$(grep '^  ' "$work/out" | sort)" = "$(printf '  viewer: %s\n' "$(account bb:gate)" "$(account runner:start)" user:alice | sort)" ] || { echo "FAIL: the operator names the wrong accounts" >&2; cat "$work/out" >&2; exit 1; }
+echo "ok: the operator names each account outside the namespace of the instance, also one in the namespace of another instance"
+printf 'b viewer %s\n' "$(account runner:start)" user:alice >>"$work/bindings"
+printf 'b editor %s\nc viewer %s\n' "$(account bb:gate)" "$(account bb:gate)" >>"$work/bindings"
+refused "an account that has a role that the bindings do not name"
+[ "$(grep '^  ' "$work/out")" = "  viewer: $(account bb:gate)" ] || { echo "FAIL: a name in the bindings counts for another role or atespace" >&2; cat "$work/out" >&2; exit 1; }
+printf 'b viewer %s\n' "$(account bb:gate)" >>"$work/bindings"
+operator=true pass "operator, named clients"
+echo "ok: an account that the bindings of the operator name passes"
+rm -f "$work/state/atespaces"/* "$work/state/access"/*
+touch "$work/state/atespaces/a"
 
 # The owners are exact. The old account of an agent that moved to another namespace loses everything that it had or wrote.
 policy() { printf '{"bindings":%s,"metadata":{"uid":"p1","version":"1"}}\n' "$1" >"$work/state/access/a"; }
-printf 'a owner user:new\n' >"$work/bindings"
+printf 'a owner user:system:serviceaccount:a:new\n' >"$work/bindings"
 policy '[{"role":"owner","members":["user:old"]},{"role":"editor","members":["user:old-idle-suspend"]}]'
 operator=true pass "operator, agent moved"
 expect_calls "update access-policy a
 " "the operator replaces the owner of an agent that moved"
-check_access a '.bindings == [{role: "owner", members: ["user:new"]}]' "the old account and the roles that it wrote are gone"
+check_access a '.bindings == [{role: "owner", members: ["user:system:serviceaccount:a:new"]}]' "the old account and the roles that it wrote are gone"
 # A second owner that someone added goes, with its other roles. The bindings of the agent stay.
-policy '[{"role":"viewer","members":["user:extra"]},{"role":"editor","members":["user:extra","user:start"]},{"role":"owner","members":["user:new","user:extra"]}]'
+policy '[{"role":"viewer","members":["user:extra"]},{"role":"editor","members":["user:extra","user:system:serviceaccount:a:start"]},{"role":"owner","members":["user:system:serviceaccount:a:new","user:extra"]}]'
 operator=true pass "operator, extra owner"
-check_access a '.bindings == [{role: "owner", members: ["user:new"]}, {role: "editor", members: ["user:start"]}]' "an extra owner loses every role, and the other clients keep theirs"
+check_access a '.bindings == [{role: "owner", members: ["user:system:serviceaccount:a:new"]}, {role: "editor", members: ["user:system:serviceaccount:a:start"]}]' "an extra owner loses every role, and the other clients keep theirs"
 operator=true pass "operator, exact owners"
 expect_calls "" "the right owners change nothing"
-must_match "Atespace a: editor for user:start" "the operator names the other accounts of the atespace"
 # A policy with no owner: an agent that was a bootstrap owner wrote it. Its clients keep their roles.
-policy '[{"role":"editor","members":["user:start"]}]'
+policy '[{"role":"editor","members":["user:system:serviceaccount:a:start"]}]'
 operator=true pass "operator, no owner yet"
-check_access a '.bindings == [{role: "owner", members: ["user:new"]}, {role: "editor", members: ["user:start"]}]' "the first owner takes no role from the clients"
+check_access a '.bindings == [{role: "owner", members: ["user:system:serviceaccount:a:new"]}, {role: "editor", members: ["user:system:serviceaccount:a:start"]}]' "the first owner takes no role from the clients"
 # The owner writes a binding between the read and the update of the operator.
 policy '[{"role":"owner","members":["user:old"]}]'
 touch "$work/state/race-update"
 operator=true pass "operator, aborted update"
-check_access a '.bindings == [{role: "owner", members: ["user:new"]}, {role: "editor", members: ["user:other"]}]' "an aborted update reads the policy again"
+check_access a '.bindings == [{role: "owner", members: ["user:system:serviceaccount:a:new"]}, {role: "editor", members: ["user:system:serviceaccount:a:other"]}]' "an aborted update reads the policy again"
 # Only the operator removes anyone.
 policy '[{"role":"owner","members":["user:old"]}]'
 pass "owner binding of another release"
-check_access a '.bindings == [{role: "owner", members: ["user:old", "user:new"]}]' "a release that is not the operator adds and removes nobody"
-printf 'a owner user:new\na editor user:start\n' >"$work/bindings"
+check_access a '.bindings == [{role: "owner", members: ["user:old", "user:system:serviceaccount:a:new"]}]' "a release that is not the operator adds and removes nobody"
+printf 'a owner user:system:serviceaccount:a:new\na editor user:system:serviceaccount:a:start\n' >"$work/bindings"
 operator=true pass "operator with a client"
-check_access a '.bindings == [{role: "owner", members: ["user:new"]}, {role: "editor", members: ["user:start"]}]' "the operator sets the owners and adds the other roles"
+check_access a '.bindings == [{role: "owner", members: ["user:system:serviceaccount:a:new"]}, {role: "editor", members: ["user:system:serviceaccount:a:start"]}]' "the operator sets the owners and adds the other roles"
 
 # The global policy covers every atespace. The operator writes none, so any member in it fails the Job, after the owners.
 policy '[{"role":"owner","members":["user:old"]}]'
@@ -882,7 +942,7 @@ printf '{"bindings":[{"role":"viewer","members":["user:x"]},{"role":"owner","mem
 if operator=true run; then echo "FAIL: a foreign global binding did not fail the operator" >&2; exit 1; fi
 must_match "owner: user:left-over" "the operator names the global owner"
 must_match "viewer: user:x" "the operator names the global viewer"
-check_access a '.bindings[0].members == ["user:new"]' "the owners are set before the operator fails"
+check_access a '.bindings[0].members == ["user:system:serviceaccount:a:new"]' "the owners are set before the operator fails"
 pass "global policy, other release"
 echo '{"bindings":[{"role":"viewer"}]}' >"$work/state/access/_global"
 operator=true pass "operator, empty global policy"
@@ -890,15 +950,14 @@ echo "ok: only a member in the global policy fails the operator"
 rm "$work/state/access/_global"
 mv "$work/plan.saved" "$work/plan"
 
-# Unregister of a template-only entry: there is no actor, so the hook deletes the template and the atespace.
+# Unregister of a template-only entry: there is no actor, so the hook deletes the template.
 printf 'web apps web-%s egress-two template
 ' "$t1" >"$work/plan"
 rm -rf "$work/state"/{actors,templates}/*
 touch "$work/state/atespaces/apps" "$work/state/templates/web-$t1"
 run_unregister || { cat "$work/out"; echo "FAIL: unregister of a template-only entry failed" >&2; exit 1; }
 expect_calls "delete actor-template web-$t1
-delete atespace apps
-" "unregister of a template-only entry deletes its template and the empty atespace, and no actor"
+" "unregister of a template-only entry deletes its template, and no actor"
 
 # Two agents share an atespace. Each has its own plan, as each release has its own ConfigMap.
 # Syncs repeat, and the unregister of one agent leaves the other agent as it was.
@@ -941,7 +1000,6 @@ expect_calls "delete actor web
 delete actor-template web-$t1
 " "unregister deletes only the named agent"
 [ -e "$work/state/actors/web2" ] && [ -e "$work/state/templates/web2-$t1" ] && [ -e "$work/state/policies/web2" ] && [ -e "$work/state/atespaces/apps" ] || { echo "FAIL: unregister of web touched web2 or the shared atespace" >&2; exit 1; }
-grep -q "Atespace apps is not empty" "$work/out"
 echo "ok: the other agent and the shared atespace are unchanged"
 plan_file="$work/plan-web2" pass "agent web2, after removal of web"
 expect_calls "" "the other agent syncs with no change after the removal"
@@ -1007,7 +1065,6 @@ grep -q "Keep old template apps/web-$t1" "$work/out"
 rm "$work/state/actors/session-1"
 run_unregister || { cat "$work/out"; echo "FAIL: unregister of a free template failed" >&2; exit 1; }
 expect_calls "delete actor-template web-$t1
-delete atespace apps
 " "unregister deletes the template once no actor uses it"
 
 printf 'web apps web-%s egress-two\n' "$t1" >"$work/plan"
@@ -1024,7 +1081,6 @@ expect_calls "delete actor web
 rm "$work/state/fail-list-templates"
 run_unregister || { cat "$work/out"; echo "FAIL: the retry of unregister failed" >&2; exit 1; }
 expect_calls "delete actor-template web-$t1
-delete atespace apps
 " "the retry of unregister finishes the removal"
 
 # An actor of another client has the name of the entry and uses its template. The hook never deletes that actor,
@@ -1180,14 +1236,12 @@ expect_calls "resume actor web2 @other
 plan_file="$work/plan-web" run_unregister || { cat "$work/out"; echo "FAIL: unregister in the first atespace failed" >&2; exit 1; }
 expect_calls "delete actor web
 delete actor-template web-$t1
-delete atespace apps
-" "unregister of the first atespace deletes it, as it holds no object of the other atespace"
+" "unregister in the first atespace deletes only its own objects"
 [ -e "$work/state/actors/other.web2" ] && [ -e "$work/state/templates/other.web2-$t2" ] && [ -e "$work/state/policies/other.web2" ] && [ -e "$work/state/atespaces/other" ] || { echo "FAIL: unregister touched the other atespace" >&2; exit 1; }
 plan_file="$work/plan-web2" run_unregister || { cat "$work/out"; echo "FAIL: unregister in the second atespace failed" >&2; exit 1; }
 expect_calls "delete actor web2 @other
 delete actor-template web2-$t2 @other
-delete atespace other
-" "unregister of the second atespace deletes only its own objects"
+" "unregister in the second atespace deletes only its own objects"
 
 # A long list. The Job passes the lists to jq through files, because one argument of the command line has a size limit.
 rm -rf "$work/state"/{actors,templates,policies,access,atespaces}/*

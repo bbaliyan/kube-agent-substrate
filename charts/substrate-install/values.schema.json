@@ -173,7 +173,8 @@
                 "bootstrapOwners": {
                   "type": "string",
                   "pattern": "^[^\\s,]+(,[^\\s,]+)*$",
-                  "description": "Comma-separated principals that own the whole control plane, with no space. Name the operator only. Without it, upstream makes ate-client the owner."
+                  "not": { "pattern": "(^|,)(user:|\\*(,|$))" },
+                  "description": "Comma-separated principals that own the whole control plane, with no space, no prefix `user:` and no `*`. Name the operator only. Without it, upstream makes ate-client the owner."
                 }
               }
             }

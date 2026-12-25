@@ -457,15 +457,33 @@ To set it up:
 4. Label the namespace of each registration release with `ate.dev/api-access=true` (see [Access of the Job](#access-of-the-job)).
 5. Install the release in `ate-system`, as step 14 of the [quick start](#quick-start) does.
 
-To add an agent, add its entry to the operator values and install the release of the agent. The order does not matter, because the Job of the agent waits for its role. To remove an agent, remove its entry and delete its release. Neither step changes `bootstrapOwners`, so the control plane does not restart.
+To add an agent, add its entry to the operator values and install the release of the agent. The order does not matter, because the Job of the agent waits for its role. To remove an agent:
+
+1. Remove its entry from the operator values, and delete its release. The `unregister` hook empties the atespace.
+2. When the release is gone, sync the operator again. It deletes the empty atespace.
+
+None of these steps changes `bootstrapOwners`, so the control plane does not restart.
 
 The operator sets the owners exactly:
 
 - An owner that the list does not name loses the role, and every other role that it has in that atespace.
 - If the list names a new account and no old owner stays, the other bindings go too, because the old owner wrote them. The registration of the new account writes its own bindings again. So an agent can move to another namespace.
-- The operator adds the other roles of its list, and does not remove editors and viewers. Its log names them.
-- An atespace that is not in the list stays as it is, with its actors, its policy and its owner. The log names it. The `unregister` hook of a removed agent needs that role, and the operator cannot know if the hook still has to run. If you remove an agent for good without the hook, delete the actors, the templates and the atespace with `kubectl ate delete`. Until then, a new account with the old name and namespace owns the atespace.
-- The global access policy must be empty. If it gives anyone a role, the Job fails and names the accounts.
+- The operator adds the other roles of its list, and does not remove editors and viewers.
+- An atespace that is not in the list goes if it is empty. An atespace with objects stays, with its policy, because the `unregister` hook of a removed agent needs its role. The log prints its bindings.
+
+The operator then verifies who can reach each atespace, because the owner of an atespace writes its policy. The Job fails, and names the accounts, in each of these cases:
+
+- A member of a listed atespace is not in the namespace of an owner that the list names for it. If a client must run in another namespace, name it with its role in `accessBindings` of the operator.
+- A member of an atespace that is not in the list is in the namespace of a listed owner. That instance would reach the actors of the old one.
+- The global access policy has a member. It gives a role in every atespace.
+
+Before you give a namespace to another instance, delete the old atespace:
+
+1. Delete the release of the old agent, and wait until it is gone.
+2. If the `unregister` hook did not run, delete the actors, the templates and the tags of the atespace with `kubectl ate delete`.
+3. Remove the entry from the operator values, and sync the operator.
+4. Verify as the operator that `kubectl ate get atespace <name>` answers NotFound.
+5. Add the new instance.
 
 Use a new atespace name for each new agent. Upstream checks the rights of a call before it writes, and knows an atespace only by its name. So a call of the old agent that is still running can land on a new atespace with the same name ([known limitations](https://github.com/agent-substrate/substrate/blob/v1.1.0/docs/guides/authorization.md#known-limitations)). If you must use the name again:
 
@@ -476,16 +494,29 @@ Use a new atespace name for each new agent. Upstream checks the rights of a call
 
 To use `kubectl ate` as the operator, set `ATE_CLIENT_SERVICE_ACCOUNT=substrate-operator`. You need the right to create a token of that account.
 
+#### Correct an access policy
+
+An update replaces the whole policy, and the server accepts it only with the `uid` and the `version` of the live policy. So start from an export:
+
+1. Export the policy: `kubectl ate get access-policy -a <atespace> -o yaml >policy.yaml`.
+2. Remove the members that must go from `bindings` in the file. Keep `metadata` as it is.
+3. Apply the file: `kubectl ate update access-policy -a <atespace> -f policy.yaml`.
+4. If the answer is `Aborted`, the policy changed after the export. Start again at step 1.
+5. Sync the operator again.
+
+For the global policy, use `--global` in place of `-a <atespace>`.
+
 ### Move an existing install to the operator
 
 An older install lists the registration accounts in `bootstrapOwners`.
 
 1. Label the namespace of each registration release with `ate.dev/api-access=true`.
 2. In one commit, take this version of the charts for every release, set `bootstrapOwners` to the operator only, and add the operator release with one entry for each atespace that exists.
-3. Sync, and verify that the Job of the operator succeeds. If it fails because of the global access policy, remove the accounts that it names, and sync again.
-4. Read its log. It names each editor and viewer. Remove an account that you do not know with `kubectl ate update access-policy -a <atespace>`.
+3. Sync, and verify that the Job of the operator succeeds.
+4. If the Job fails and names accounts, remove each account that you do not want ([Correct an access policy](#correct-an-access-policy)). Name each client that must stay in `accessBindings` of the operator. Then sync again.
+5. Verify the accounts in the namespace of each instance: `kubectl ate get access-policy -a <atespace> -o yaml`.
 
-Steps 3 and 4 matter because an old account owned everything. It could have given a role to anyone, and such a grant outlives the move.
+Steps 3 to 5 matter because an old account owned everything. It could have given a role to anyone, and such a grant outlives the move.
 
 The order of the syncs does not matter. A bootstrap owner exists only in the configuration of `ate-api-server`, so the old accounts lose that right when the new pod replaces the old one. A registration Job that runs in between waits for its role. The actors, their state and the bindings of other clients stay. `make test-integration-roles` tests this move.
 
@@ -499,8 +530,8 @@ Then install the chart with the same values file as the actor release, and set `
 | `substrate.namespace` | `ate-system` | The namespace of `ate-api-server` |
 | `image.digest` | all zeros | Digest of the registration image. The all-zero digest never pulls. |
 | `operator` | `false` | `true` makes this release the operator. It must be in `ate-system` and have no actors. |
-| `accessBindings` | `[]` | Roles to grant. Each entry has `atespace`, `role` (`viewer`, `editor` or `owner`) and `members`. The Job must be an owner of the atespace. It adds the members to the access policy of the atespace. It removes nobody, except that the operator sets the owners exactly. So a revoke of another role is a manual `kubectl ate update access-policy`. A member has the prefix `user:`. |
-| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates, then each atespace if it is empty. A template-only entry has no actor of its own, so only its templates are deleted. After each actor delete, the hook lists the actors again and keeps each template that an actor still uses, such as an actor of another client, an actor with the name of the entry that is still listed, or an actor of another agent whose name shares the first 52 characters. A template-only entry has no actor, so an actor with its name is an actor of another client. Then the atespace is not empty, and it stays. If the list fails, the hook fails and deletes no template. NotFound counts as done, and an atespace that another agent still uses stays. The atespace delete needs the `owner` role. If the account has no role in the atespace, the hook fails: the server gives the same answer for a deleted atespace and for a full one, so nothing proves that the actors are gone. The log says how to go on. Turn it on only with Argo CD: Helm does not know the hook, so `helm install` would run the Job at once and delete the actors. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
+| `accessBindings` | `[]` | Roles to grant. Each entry has `atespace`, `role` (`viewer`, `editor` or `owner`) and `members`. The Job must be an owner of the atespace. It adds the members to the access policy of the atespace. It removes nobody, except that the operator sets the owners exactly. So a revoke of another role is manual ([Correct an access policy](#correct-an-access-policy)). A member has the prefix `user:`. |
+| `unregister.enabled` | `false` | Runs an Argo CD PreDelete hook Job when the Application is deleted. It deletes each actor, then its templates. A template-only entry has no actor of its own, so only its templates are deleted. After each actor delete, the hook lists the actors again and keeps each template that an actor still uses, such as an actor of another client, an actor with the name of the entry that is still listed, or an actor of another agent whose name shares the first 52 characters. A template-only entry has no actor, so an actor with its name is an actor of another client. If the list fails, the hook fails and deletes no template. NotFound counts as done. The hook keeps the atespace and its access policy, so a repeat still has its role and succeeds. The operator deletes the atespace when it is empty. Turn it on only with Argo CD: Helm does not know the hook, so `helm install` would run the Job at once and delete the actors. A delete that skips the finalizer does not run the hook. Then run `kubectl ate delete` by hand. |
 | `unregister.exclusiveAtespaces` | `false` | Set it to `true` if no other release uses the atespaces of the actors. The hook then deletes every actor, template and tag in them, also those that a client created at run time. If a client creates an object during the removal, the hook fails and its next try deletes the object. |
 | `waitSeconds` | `900` | The limit of each wait: for the role of the account in its atespace, for `ate-api-server` and for each golden snapshot. A wait that times out fails the Job. The wait for a deleting actor, and for the golden snapshot of the new template of an actor, uses the same limit, but it holds the actor and the Job goes on. |
 | `actorDataWaitSeconds` | `300` | The limit of the wait for the ConfigMap of an actor. The ConfigMap never comes when the values of the actor do not render. The Job then fails and does not try again, so that Argo CD can sync a corrected commit. |

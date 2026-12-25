@@ -7,7 +7,9 @@ actors: []
 
 # true makes this release the operator: the one release whose account is a bootstrap owner. It goes in ate-system and has
 # no actors. It creates each atespace of accessBindings and sets its owners to exactly the members with the role owner.
-# It fails when the global access policy gives anyone a role.
+# It deletes each empty atespace that accessBindings does not list. It fails when an account can reach an atespace from
+# outside the namespace of its instance and accessBindings does not name that account, and when the global access policy
+# gives anyone a role.
 operator: false
 
 # Roles to grant in an atespace: viewer, editor or owner. Each entry adds its members to the binding of the role, and
@@ -46,7 +48,8 @@ job:
     argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
     argocd.argoproj.io/sync-wave: "1"
 
-# Removes the actors, the templates and the empty atespaces of this release when Argo CD deletes the Application.
+# Removes the actors and the templates of this release when Argo CD deletes the Application. The atespace stays, and the
+# operator deletes it when it is empty and no longer in the list.
 # It runs a PreDelete hook Job with the account of the registration Job. Off by default.
 # exclusiveAtespaces: true says that no other release uses these atespaces. The hook then deletes every actor, template
 # and tag in them, also those that a client created at run time.
